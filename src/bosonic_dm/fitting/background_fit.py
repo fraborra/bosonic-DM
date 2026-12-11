@@ -800,3 +800,118 @@ def sample_prior_predictive(
         counts_rep=rng.poisson(expected),
         n_rejected=int((~keep).sum()),
     )
+
+
+@dataclass(frozen=True)
+class PredictiveCheck:
+    """One posterior predictive test statistic, paired draw by draw.
+
+    For posterior draw ``s``, ``observed[s]`` is ``T(y, theta_s)`` and
+    ``replicated[s]`` is ``T(y_rep_s, theta_s)``. Statistics of the data
+    alone (e.g. total counts) have a constant ``observed``.
+    """
+
+    label: str
+    observed: np.ndarray
+    replicated: np.ndarray
+
+    @property
+    def p_value(self) -> float:
+        """Bayesian p-value ``P(T_rep >= T_obs)``; near 0 or 1 flags a misfit."""
+        return float(np.mean(self.replicated >= self.observed))
+
+
+def _chi2_discrepancy(counts: np.ndarray, expected: np.ndarray) -> np.ndarray:
+    """``sum (n - mu)^2 / mu`` per draw; bins with ``mu = 0`` contribute zero."""
+    with np.errstate(divide="ignore", invalid="ignore"):
+        terms = np.where(expected > 0, (counts - expected) ** 2 / expected, 0.0)
+    return terms.sum(axis=-1)
+
+
+def posterior_predictive_checks(
+    counts: ArrayLike,
+    counts_rep: ArrayLike,
+    expected_counts: ArrayLike,
+    use_bin: ArrayLike,
+    edges: ArrayLike,
+    endpoint: float | None = None,
+) -> dict[str, PredictiveCheck]:
+    """Posterior predictive checks of a background fit, on the fitted bins.
+
+    Parameters
+    ----------
+    counts
+        Observed counts per bin, shape ``(n_bins,)``.
+    counts_rep
+        Replicated counts ``Poisson(expected_counts)`` from Stan, shape
+        ``(draws, n_bins)``.
+    expected_counts
+        Posterior draws of the expected counts, paired with ``counts_rep``.
+    use_bin
+        Bins that entered the likelihood; the others are ignored.
+    edges
+        Bin edges in keV, shape ``(n_bins + 1,)``.
+    endpoint
+        Ar39 endpoint in keV (``loc + scale``). If it falls inside the range,
+        the total counts are checked below and above it separately.
+
+    Returns
+    -------
+    dict
+        ``total_below_endpoint`` and ``total_above_endpoint`` (or ``total``)
+        and ``chi2``, the realized chi-square discrepancy of Gelman et al.
+    """
+    n = np.asarray(counts, dtype=float)
+    rep = np.asarray(counts_rep, dtype=float)
+    mu = np.asarray(expected_counts, dtype=float)
+    used = np.asarray(use_bin, dtype=bool)
+    edge_values = np.asarray(edges, dtype=float)
+    if rep.ndim != 2 or rep.shape != mu.shape or rep.shape[1] != n.size:
+        msg = (
+            f"counts_rep {rep.shape} and expected_counts {mu.shape} must both "
+            f"have shape (draws, {n.size})."
+        )
+        raise ValueError(msg)
+    if used.shape != n.shape or edge_values.size != n.size + 1:
+        msg = "use_bin needs one entry per bin and edges one more."
+        raise ValueError(msg)
+
+    centres = 0.5 * (edge_values[:-1] + edge_values[1:])
+    lo, hi = edge_values[0], edge_values[-1]
+    if endpoint is not None and lo < endpoint < hi:
+        regions = (
+            ("total_below_endpoint", f"{lo:g}-{endpoint:g} keV", centres < endpoint),
+            ("total_above_endpoint", f"{endpoint:g}-{hi:g} keV", centres >= endpoint),
+        )
+    else:
+        regions = (("total", f"{lo:g}-{hi:g} keV", np.ones_like(used)),)
+
+    checks: dict[str, PredictiveCheck] = {}
+    for key, span, region in regions:
+        mask = region & used
+        checks[key] = PredictiveCheck(
+            label=f"Total counts, {span}",
+            observed=np.full(len(rep), n[mask].sum()),
+            replicated=rep[:, mask].sum(axis=1),
+        )
+    checks["chi2"] = PredictiveCheck(
+        label=r"$\chi^2$ discrepancy, fitted bins",
+        observed=_chi2_discrepancy(n[used], mu[:, used]),
+        replicated=_chi2_discrepancy(rep[:, used], mu[:, used]),
+    )
+    return checks
+
+
+def predictive_check_summary(
+    checks: Mapping[str, PredictiveCheck],
+) -> dict[str, dict[str, Any]]:
+    """Plain record of the checks (label, p-value, medians), e.g. for YAML."""
+    return {
+        key: {
+            "label": check.label,
+            "p_value": check.p_value,
+            "observed_median": float(np.median(check.observed)),
+            "replicated_median": float(np.median(check.replicated)),
+        }
+        for key, check in checks.items()
+    }

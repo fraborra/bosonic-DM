@@ -114,6 +114,12 @@ The `fit` stage fits each detector group with the Stan background model and
 <plots_root>/background_fit/<group_slug>/
 ```
 
+The plot directory holds `residuals.png`, `chains.png`, `corner.png` and
+`ppc.png`, plus `ppc.yaml` with the posterior predictive p-values. All are drawn
+from the saved `posterior.nc`, so `--stage fit-plots` on existing fits replots
+without refitting. A missing plot, e.g. `ppc.png` for groups plotted before it
+existed, is drawn on the next `fit-plots` run.
+
 The manifest records each group's fit with its fit setup. A changed setup or a
 rebuilt dataset triggers a refit; `--overwrite` forces one. On NERSC:
 `sbatch scripts/run_bkg.sh <group|all> [stage ...]`.

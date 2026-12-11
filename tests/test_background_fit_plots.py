@@ -27,11 +27,13 @@ from bosonic_dm.fitting.background_fit import (
     to_inference_data,
 )
 from bosonic_dm.plotting.background_fit import (
+    background_predictive_checks,
     excluded_window_excess,
     normalized_residuals,
     plot_background_chains,
     plot_background_corner,
     plot_background_fit_residuals,
+    plot_background_ppc,
     plot_prior_predictive,
     posterior_band,
     posterior_draws,
@@ -138,18 +140,30 @@ def test_residual_plot_is_saved(tmp_path: Path, include_excluded: bool) -> None:
     assert n_points == (len(counts) if include_excluded else n_fit)
 
 
-def _fake_posterior(expected: np.ndarray, n_chains: int = 2, n_draws: int = 400):
-    """ArviZ-like posterior: ``expected`` scaled by a few-percent factor per draw."""
+def _fake_posterior(
+    expected: np.ndarray,
+    n_chains: int = 2,
+    n_draws: int = 400,
+    *,
+    replicas: bool = False,
+):
+    """ArviZ-like posterior: ``expected`` scaled by a few-percent factor per draw.
+
+    With ``replicas``, a ``posterior_predictive`` group holds Poisson draws
+    ``counts_rep`` of the scaled ``expected``, as in ``to_inference_data``.
+    """
     import xarray as xr  # noqa: PLC0415
 
     rng = np.random.default_rng(5)
     scale = rng.lognormal(0.0, 0.03, size=(n_chains, n_draws, 1))
     draws = scale * expected
-    return {
-        "posterior": xr.Dataset(
-            {"expected_counts": (("chain", "draw", "energy_bin"), draws)}
+    dims = ("chain", "draw", "energy_bin")
+    posterior = {"posterior": xr.Dataset({"expected_counts": (dims, draws)})}
+    if replicas:
+        posterior["posterior_predictive"] = xr.Dataset(
+            {"counts_rep": (dims, rng.poisson(draws))}
         )
-    }
+    return posterior
 
 
 def test_posterior_band_brackets_the_median() -> None:
@@ -180,6 +194,45 @@ def test_residual_plot_draws_band_only_with_posterior(with_posterior: bool) -> N
 
     assert len(bands) == (2 if with_posterior else 0)
     assert ("68% posterior" in labels) == with_posterior
+
+
+def test_residual_plot_draws_predictive_band_from_replicas() -> None:
+    summary, counts = _summary()
+    posterior = _fake_posterior(summary.b_hat, replicas=True)
+    fig = plot_background_fit_residuals(summary, counts, posterior=posterior)
+    labels = fig.axes[0].get_legend_handles_labels()[1]
+    plt.close(fig)
+    assert "95% predictive" in labels
+
+    fig = plot_background_fit_residuals(
+        summary, counts, posterior=posterior, predictive_prob=None
+    )
+    labels = fig.axes[0].get_legend_handles_labels()[1]
+    plt.close(fig)
+    assert "95% predictive" not in labels
+
+
+def test_ppc_plot_from_arviz_like_posterior(tmp_path: Path) -> None:
+    summary, counts = _summary()
+    data = {
+        "counts": counts,
+        "use_bin": summary.used_in_fit.astype(int),
+        "edges": summary.bin_edges,
+        "loc": 5.0,
+        "scale": 560.8,
+    }
+    checks = background_predictive_checks(
+        _fake_posterior(summary.b_hat, replicas=True), data
+    )
+    output = tmp_path / "ppc.png"
+    fig = plot_background_ppc(checks, title="toy", output_path=output)
+
+    assert list(checks) == ["total_below_endpoint", "total_above_endpoint", "chi2"]
+    assert len(fig.axes) == 3
+    assert output.stat().st_size > 0
+    plt.close(fig)
+    with pytest.raises(ValueError, match="counts_rep"):
+        background_predictive_checks(_fake_posterior(summary.b_hat), data)
 
 
 def test_residual_plot_rejects_posterior_of_another_fit() -> None:
@@ -244,6 +297,17 @@ def test_posterior_band_agrees_between_cmdstan_and_arviz(short_fit) -> None:
 
     assert from_fit[0].shape == (data["n_bins"],)
     np.testing.assert_allclose(from_fit, from_idata)
+
+
+def test_predictive_checks_agree_between_cmdstan_and_arviz(short_fit) -> None:
+    fit, data = short_fit
+    from_fit = background_predictive_checks(fit, data)
+    from_idata = background_predictive_checks(to_inference_data(fit, data), data)
+
+    assert list(from_fit) == list(from_idata)
+    for key, check in from_fit.items():
+        assert check.replicated.shape == (200,)
+        assert check.p_value == pytest.approx(from_idata[key].p_value)
 
 
 def test_chain_and_corner_plots_are_saved(short_fit, tmp_path: Path) -> None:

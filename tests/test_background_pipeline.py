@@ -537,6 +537,9 @@ def fit_mocks() -> Iterator[dict[str, MagicMock]]:
         patch(f"{module}.plot_background_fit_residuals", side_effect=_fake_plot) as res,
         patch(f"{module}.plot_background_chains", side_effect=_fake_plot) as chains,
         patch(f"{module}.plot_background_corner", side_effect=_fake_plot) as corner,
+        patch(f"{module}.load_stan_data") as load_data,
+        patch(f"{module}.background_predictive_checks", return_value={}) as checks,
+        patch(f"{module}.plot_background_ppc", side_effect=_fake_plot) as ppc,
     ):
         prepare.side_effect = lambda _lf, groups, *_a, **_k: {
             group: _synthetic_spectrum() for group in groups
@@ -552,6 +555,9 @@ def fit_mocks() -> Iterator[dict[str, MagicMock]]:
             "residuals": res,
             "chains": chains,
             "corner": corner,
+            "load_data": load_data,
+            "checks": checks,
+            "ppc": ppc,
         }
 
 
@@ -712,7 +718,8 @@ def test_fit_plots_are_drawn_from_saved_fit_and_reused(
         assert artifacts.stage_status["fit-plots"] == "completed"
         plot_dir = config.paths.plots_root / "background_fit" / "ICPC_group1"
         expected = [
-            plot_dir / f"{name}.png" for name in ("residuals", "chains", "corner")
+            plot_dir / f"{name}.png"
+            for name in ("residuals", "chains", "corner", "ppc")
         ]
         assert all(path in artifacts.plot_paths for path in expected)
         fit_mocks["load_fit"].assert_called_once_with(
@@ -720,6 +727,11 @@ def test_fit_plots_are_drawn_from_saved_fit_and_reused(
         )
         posterior = fit_mocks["open_posterior"].return_value
         assert fit_mocks["chains"].call_args.args[0] is posterior
+        assert fit_mocks["checks"].call_args.args == (
+            posterior,
+            fit_mocks["load_data"].return_value,
+        )
+        assert (plot_dir / "ppc.yaml").exists()
         manifest = read_yaml(artifacts.manifest_path)
         record = manifest["stages"]["fit-plots"]["groups"]["ICPC group1"]
         assert record["outputs"] == [str(path) for path in expected]
@@ -729,6 +741,33 @@ def test_fit_plots_are_drawn_from_saved_fit_and_reused(
         )
     assert artifacts.stage_status["fit-plots"] == "cached"
     assert fit_mocks["residuals"].call_count == 1
+    assert fit_mocks["run_fit"].call_count == 1
+
+
+def test_fit_plots_redraw_when_a_new_plot_is_missing(
+    tmp_path: Path, fit_mocks: dict[str, MagicMock]
+) -> None:
+    """A group plotted before the PPC existed gets it without a refit."""
+    config = _make_fit_config(tmp_path, save_plots=True)
+
+    with (
+        patch("bosonic_dm.pipeline.background.plot_background_spectrum"),
+        patch(
+            "bosonic_dm.pipeline.background.plot_background_partition_summary",
+            return_value=(tmp_path / "summary.png", []),
+        ),
+    ):
+        run_background_analysis(config, stages=("fit-plots",), groups=["BEGe"])
+        plot_dir = config.paths.plots_root / "background_fit" / "BEGe"
+        (plot_dir / "ppc.png").unlink()
+
+        artifacts = run_background_analysis(
+            config, stages=("fit-plots",), groups=["BEGe"]
+        )
+    assert artifacts.stage_status["fit"] == "cached"
+    assert artifacts.stage_status["fit-plots"] == "completed"
+    assert (plot_dir / "ppc.png").exists()
+    assert fit_mocks["ppc"].call_count == 2
     assert fit_mocks["run_fit"].call_count == 1
 
 

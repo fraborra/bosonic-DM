@@ -32,6 +32,8 @@ from bosonic_dm.fitting.background_fit import (
     build_stan_data,
     inits_from_prefit,
     load_background_fit,
+    load_stan_data,
+    predictive_check_summary,
     priors_from_prefit,
     rate_prior_centres,
     run_background_fit,
@@ -54,9 +56,11 @@ from bosonic_dm.plotting.background import (
     plot_background_spectrum,
 )
 from bosonic_dm.plotting.background_fit import (
+    background_predictive_checks,
     plot_background_chains,
     plot_background_corner,
     plot_background_fit_residuals,
+    plot_background_ppc,
 )
 from bosonic_dm.yaml_io import write_yaml
 
@@ -78,7 +82,7 @@ BACKGROUND_FIT_OUTPUT_FILES = (
     "expected_counts_draws.npy",
     "summary.yaml",
 )
-BACKGROUND_FIT_PLOT_NAMES = ("residuals", "chains", "corner")
+BACKGROUND_FIT_PLOT_NAMES = ("residuals", "chains", "corner", "ppc")
 _CURRENT_STATUSES = frozenset({"completed", "cached"})
 
 
@@ -393,11 +397,13 @@ def _plot_background_group(
     config: AnalysisConfig,
     group: str,
 ) -> list[Path]:
-    """Draw the residual, chain and corner plots of one saved group fit.
+    """Draw the residual, chain, corner and PPC plots of one saved group fit.
 
     The plots are drawn from the saved artifacts only: the summary from
-    ``load_background_fit`` and the full posterior from ``posterior.nc``.
-    No refit is needed.
+    ``load_background_fit``, the fitted data from ``load_stan_data`` and the
+    full posterior, with Stan's ``counts_rep``, from ``posterior.nc``. No
+    refit is needed. The PPC p-values are logged and written next to the
+    plot as ``ppc.yaml``.
     """
     fit_dir = background_fit_dir(config, group)
     plot_paths = background_fit_plot_paths(config, group)
@@ -423,6 +429,16 @@ def _plot_background_group(
             plot_background_corner(
                 posterior, title=group, output_path=plot_paths["corner"]
             )
+        )
+        checks = background_predictive_checks(posterior, load_stan_data(fit_dir))
+        _close(plot_background_ppc(checks, title=group, output_path=plot_paths["ppc"]))
+        write_yaml(
+            predictive_check_summary(checks), plot_paths["ppc"].with_suffix(".yaml")
+        )
+        logger.info(
+            "PPC [%s]: %s",
+            group,
+            ", ".join(f"{key} p={check.p_value:.2f}" for key, check in checks.items()),
         )
     finally:
         close = getattr(posterior, "close", None)
@@ -920,8 +936,15 @@ def _run_fit_plots_stage(
             statuses[group] = "blocked"
             continue
         record = records.get(group)
-        if not overwrite and _record_is_current(
-            record, fit_setup=fit_setup, fingerprint=fingerprint
+        # Every current plot must exist: a record from before a plot was
+        # added lists only the older ones.
+        plots_exist = all(
+            path.exists() for path in background_fit_plot_paths(config, group).values()
+        )
+        if (
+            not overwrite
+            and plots_exist
+            and _record_is_current(record, fit_setup=fit_setup, fingerprint=fingerprint)
         ):
             statuses[group] = "cached"
             records[group] = {**(record or {}), "status": "cached"}

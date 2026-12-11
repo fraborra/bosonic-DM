@@ -1,7 +1,7 @@
 # Copyright (C) 2026 Francesco Borra
 #
 
-"""Residual, chain and corner plots for the Stan background fit.
+"""Residual, chain, corner and posterior predictive plots for the Stan background fit.
 
 Residuals compare the observed counts ``n`` with ``B_hat`` (posterior median
 of ``expected_counts``)::
@@ -10,7 +10,8 @@ of ``expected_counts``)::
 
 The posterior variance comes from the thinned draws kept in the fit summary,
 so ``r`` is a predictive pull: approximately standard normal where the model
-describes the data.
+describes the data. The exact posterior predictive checks use Stan's
+replicated counts ``counts_rep`` instead (``plot_background_ppc``).
 """
 
 from __future__ import annotations
@@ -29,6 +30,8 @@ from scipy.stats import norm
 from bosonic_dm.fitting.background_fit import (
     BACKGROUND_PARAMETERS,
     BackgroundFitSummary,
+    PredictiveCheck,
+    posterior_predictive_checks,
     sample_prior_predictive,
 )
 
@@ -136,12 +139,49 @@ def excluded_window_excess(
     return pl.DataFrame(rows, schema=schema)
 
 
-def _bin_draws(posterior: Any, name: str = "expected_counts") -> np.ndarray:
-    """All draws of a per-bin variable, chains pooled, shaped ``(draws, n_bins)``."""
+def _bin_draws(
+    posterior: Any, name: str = "expected_counts", group: str = "posterior"
+) -> np.ndarray:
+    """All draws of a per-bin variable, chains pooled, shaped ``(draws, n_bins)``.
+
+    ``group`` is the ArviZ group holding ``name`` (``counts_rep`` lives in
+    ``posterior_predictive``); a ``cmdstanpy`` fit ignores it.
+    """
     if hasattr(posterior, "stan_variable"):
         return np.asarray(posterior.stan_variable(name), dtype=float)
-    values = np.asarray(posterior["posterior"][name].values, dtype=float)
+    values = np.asarray(posterior[group][name].values, dtype=float)
     return values.reshape(-1, values.shape[-1])
+
+
+def _replicated_counts(posterior: Any) -> np.ndarray | None:
+    """Stan's ``counts_rep`` draws, or ``None`` if the posterior lacks them."""
+    try:
+        return _bin_draws(posterior, "counts_rep", group="posterior_predictive")
+    except (KeyError, ValueError):
+        return None
+
+
+def background_predictive_checks(
+    posterior: Any, stan_data: Mapping[str, Any]
+) -> dict[str, PredictiveCheck]:
+    """Posterior predictive checks of a saved fit (see ``posterior_predictive_checks``).
+
+    ``posterior`` is the fit's ``cmdstanpy.CmdStanMCMC`` or its ``posterior.nc``;
+    ``stan_data`` the fitted data, e.g. from ``load_stan_data``. The Ar39
+    endpoint is ``loc + scale``.
+    """
+    counts_rep = _replicated_counts(posterior)
+    if counts_rep is None:
+        msg = "The posterior has no counts_rep draws (posterior_predictive group)."
+        raise ValueError(msg)
+    return posterior_predictive_checks(
+        stan_data["counts"],
+        counts_rep,
+        _bin_draws(posterior),
+        stan_data["use_bin"],
+        stan_data["edges"],
+        endpoint=float(stan_data["loc"]) + float(stan_data["scale"]),
+    )
 
 
 def posterior_band(posterior: Any, prob: float = 0.68) -> tuple[np.ndarray, np.ndarray]:
@@ -179,6 +219,7 @@ def plot_background_fit_residuals(
     points_per_bin: int = 5,
     posterior: Any | None = None,
     band_probs: Sequence[float] = (0.68, 0.95),
+    predictive_prob: float | None = 0.95,
     output_path: Path | None = None,
 ) -> Figure:
     """Spectrum with the fitted model and a normalized-residual panel.
@@ -212,6 +253,12 @@ def plot_background_fit_residuals(
         draw. If ``None``, no band is drawn.
     band_probs
         Probabilities of the bands drawn when ``posterior`` is given.
+    predictive_prob
+        Probability of the posterior predictive band of the counts, drawn
+        per bin from Stan's ``counts_rep`` when ``posterior`` holds them.
+        Unlike the posterior bands of ``expected_counts``, it includes the
+        Poisson scatter, so about this fraction of the data should fall
+        inside it. ``None`` skips it.
     output_path
         If given, the figure is also saved there.
 
@@ -244,6 +291,26 @@ def plot_background_fit_residuals(
             label=label,
         )
     top = max(float(n.max()), float(summary.b_hat.max()))
+    counts_rep = _replicated_counts(posterior) if posterior is not None else None
+    if counts_rep is not None and predictive_prob is not None:
+        if counts_rep.shape[1] != summary.b_hat.size:
+            msg = (
+                f"Posterior has {counts_rep.shape[1]} bins, the summary "
+                f"{summary.b_hat.size}; pass the posterior of the same fit."
+            )
+            raise ValueError(msg)
+        lo, hi = _quantile_band(counts_rep, predictive_prob)
+        ax_spec.fill_between(
+            edges,
+            np.append(lo, lo[-1]),
+            np.append(hi, hi[-1]),
+            step="post",
+            color="grey",
+            alpha=0.3,
+            lw=0,
+            label=f"{predictive_prob:.0%} predictive",
+        )
+        top = max(top, float(hi.max()))
     if posterior is not None and len(band_probs):
         draws = _bin_draws(posterior)
         if draws.shape[1] != summary.b_hat.size:
@@ -661,6 +728,57 @@ def plot_prior_predictive(
         ax.set_yticks([])
         ax.legend(fontsize=8)
     fig.suptitle(title or "Prior predictive")
+    if output_path is not None:
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        fig.savefig(output_path, dpi=200, bbox_inches="tight")
+    return fig
+
+
+def plot_background_ppc(
+    checks: Mapping[str, PredictiveCheck],
+    *,
+    title: str | None = None,
+    output_path: Path | None = None,
+) -> Figure:
+    """Posterior predictive checks of a background fit, one panel each.
+
+    ``checks`` comes from ``background_predictive_checks``. A statistic of
+    the data alone (total counts) shows the replicated values as a histogram
+    and the observed value as a line. The chi-square discrepancy depends on
+    the draw, so it is shown as ``T(y_rep)`` against ``T(y)`` per draw with
+    the diagonal; the p-value is the fraction of points above it.
+
+    The bottom panels of ``plot_prior_predictive`` show the same totals
+    against the prior, so the two figures can be read side by side. A
+    p-value near 0 or 1 means the fitted model rarely produces data like
+    the observed ones.
+    """
+    fig, axes = plt.subplots(
+        1, len(checks), figsize=(4.2 * len(checks), 3.8), layout="constrained"
+    )
+    for ax, check in zip(np.atleast_1d(axes), checks.values(), strict=True):
+        label = f"p = {check.p_value:.2f}"
+        if np.ptp(check.observed) == 0:
+            ax.hist(
+                check.replicated, bins=50, color="C0", alpha=0.5, label="replicated"
+            )
+            ax.axvline(check.observed[0], color="black", lw=1.2, label="data")
+            ax.set(xlabel="Counts")
+            ax.set_yticks([])
+        else:
+            ax.plot(
+                check.observed, check.replicated, ".", ms=1.5, color="C0", alpha=0.4
+            )
+            lims = [
+                min(check.observed.min(), check.replicated.min()),
+                max(check.observed.max(), check.replicated.max()),
+            ]
+            ax.plot(lims, lims, color="black", lw=1.0)
+            ax.set(xlabel=r"$T(y, \theta)$", ylabel=r"$T(y^{\mathrm{rep}}, \theta)$")
+        ax.set_title(f"{check.label}\n{label}", fontsize=10)
+        if ax.get_legend_handles_labels()[0]:
+            ax.legend(fontsize=8)
+    fig.suptitle(title or "Posterior predictive checks")
     if output_path is not None:
         output_path.parent.mkdir(parents=True, exist_ok=True)
         fig.savefig(output_path, dpi=200, bbox_inches="tight")

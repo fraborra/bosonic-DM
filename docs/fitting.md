@@ -89,7 +89,17 @@ or effective sample size fails. Check the summary's diagnostics before using
 `B_hat`.
 
 `bosonic_dm.plotting.background_fit` plots normalized residuals with the
-excluded peak windows, trace plots, and corner plots.
+excluded peak windows, trace plots, and corner plots. The residual plot also
+shows the 95% posterior predictive band of the counts, built from Stan's
+replicated counts `counts_rep`.
+
+Posterior predictive checks (`plot_background_ppc`) compare the data with
+`counts_rep` on the fitted bins. They check the total counts below and above the
+Ar-39 endpoint (`loc + scale`) and the realized chi-square discrepancy
+`sum (n - mu)^2 / mu`, draw by draw. Each check reports the Bayesian p-value
+`P(T_rep >= T_obs)`; values near 0 or 1 mean the model rarely produces data like
+the observed ones. The rank and trace plots check the sampler; these check the
+model.
 
 ### Products
 

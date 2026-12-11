@@ -22,6 +22,8 @@ from bosonic_dm.fitting.background_fit import (
     free_parameters,
     inits_from_prefit,
     load_background_fit,
+    posterior_predictive_checks,
+    predictive_check_summary,
     priors_from_prefit,
     run_background_fit,
     sample_prior_predictive,
@@ -341,3 +343,54 @@ def test_expected_components_broadcast_and_fixed_values(
     )
     with pytest.raises(ValueError, match="Missing"):
         expected_components({"N_2nu": 1.0}, data)
+
+
+def _predictive_inputs(
+    excess: float = 0.0, n_draws: int = 2000, seed: int = 3
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Falling spectrum, 1% posterior spread; ``excess`` per bin above 600 keV."""
+    edges = np.arange(100.0, 1101.0, 5.0)
+    centres = 0.5 * (edges[:-1] + edges[1:])
+    truth = 400.0 * np.exp(-centres / 400.0) + 5.0
+    rng = np.random.default_rng(seed)
+    expected = rng.lognormal(0.0, 0.01, size=(n_draws, 1)) * truth
+    counts = rng.poisson(truth) + np.where(centres >= 600, excess, 0.0)
+    use_bin = np.ones(truth.size, dtype=bool)
+    use_bin[40:44] = False
+    return counts, rng.poisson(expected), expected, use_bin, edges
+
+
+def test_predictive_checks_accept_data_from_the_model() -> None:
+    counts, rep, expected, use_bin, edges = _predictive_inputs()
+    checks = posterior_predictive_checks(
+        counts, rep, expected, use_bin, edges, endpoint=600.0
+    )
+
+    assert list(checks) == ["total_below_endpoint", "total_above_endpoint", "chi2"]
+    for check in checks.values():
+        assert check.observed.shape == check.replicated.shape == (len(rep),)
+        assert 0.02 < check.p_value < 0.98
+    assert (
+        checks["total_below_endpoint"].observed[0] == counts[:100][use_bin[:100]].sum()
+    )
+    record = predictive_check_summary(checks)
+    assert record["chi2"]["p_value"] == checks["chi2"].p_value
+
+
+def test_predictive_checks_flag_an_excess() -> None:
+    counts, rep, expected, use_bin, edges = _predictive_inputs(excess=10.0)
+    checks = posterior_predictive_checks(
+        counts, rep, expected, use_bin, edges, endpoint=600.0
+    )
+
+    assert checks["total_above_endpoint"].p_value < 0.01
+    assert checks["chi2"].p_value < 0.01
+    assert 0.02 < checks["total_below_endpoint"].p_value < 0.98
+
+
+def test_predictive_checks_without_endpoint_use_one_total() -> None:
+    counts, rep, expected, use_bin, edges = _predictive_inputs()
+    checks = posterior_predictive_checks(counts, rep, expected, use_bin, edges)
+    assert list(checks) == ["total", "chi2"]
+    with pytest.raises(ValueError, match="draws"):
+        posterior_predictive_checks(counts, rep[:, :-1], expected, use_bin, edges)
