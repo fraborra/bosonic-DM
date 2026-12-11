@@ -22,7 +22,7 @@ from bosonic_dm.config import (
     PathsConfig,
     ProductionConfig,
 )
-from bosonic_dm.fitting.background_fit import rate_prior_centres
+from bosonic_dm.fitting.background_fit import LooPitCheck, rate_prior_centres
 from bosonic_dm.pipeline.background import (
     BACKGROUND_DEFAULT_STAGES,
     background_dataset_path,
@@ -522,6 +522,16 @@ def _fake_plot(
     output_path.write_bytes(b"plot")
 
 
+_LOO_PIT = LooPitCheck(
+    pit=np.array([0.2, 0.5, 0.8]),
+    pareto_k=np.array([0.1, 0.2, 0.1]),
+    edges=np.array([100.0, 101.0, 102.0, 103.0]),
+    use_bin=np.ones(3, dtype=bool),
+    p_value=0.4,
+    method="pot_c",
+)
+
+
 @pytest.fixture
 def fit_mocks() -> Iterator[dict[str, MagicMock]]:
     module = "bosonic_dm.pipeline.background"
@@ -540,6 +550,8 @@ def fit_mocks() -> Iterator[dict[str, MagicMock]]:
         patch(f"{module}.load_stan_data") as load_data,
         patch(f"{module}.background_predictive_checks", return_value={}) as checks,
         patch(f"{module}.plot_background_ppc", side_effect=_fake_plot) as ppc,
+        patch(f"{module}.background_loo_pit", return_value=_LOO_PIT) as loo_pit_check,
+        patch(f"{module}.plot_background_loo_pit", side_effect=_fake_plot) as loo_pit,
     ):
         prepare.side_effect = lambda _lf, groups, *_a, **_k: {
             group: _synthetic_spectrum() for group in groups
@@ -558,6 +570,8 @@ def fit_mocks() -> Iterator[dict[str, MagicMock]]:
             "load_data": load_data,
             "checks": checks,
             "ppc": ppc,
+            "loo_pit_check": loo_pit_check,
+            "loo_pit": loo_pit,
         }
 
 
@@ -719,7 +733,7 @@ def test_fit_plots_are_drawn_from_saved_fit_and_reused(
         plot_dir = config.paths.plots_root / "background_fit" / "ICPC_group1"
         expected = [
             plot_dir / f"{name}.png"
-            for name in ("residuals", "chains", "corner", "ppc")
+            for name in ("residuals", "chains", "corner", "ppc", "loo_pit")
         ]
         assert all(path in artifacts.plot_paths for path in expected)
         fit_mocks["load_fit"].assert_called_once_with(
@@ -731,7 +745,13 @@ def test_fit_plots_are_drawn_from_saved_fit_and_reused(
             posterior,
             fit_mocks["load_data"].return_value,
         )
-        assert (plot_dir / "ppc.yaml").exists()
+        assert fit_mocks["loo_pit_check"].call_args.args == (
+            posterior,
+            fit_mocks["load_data"].return_value,
+        )
+        gof = read_yaml(plot_dir / "ppc.yaml")
+        assert gof["loo_pit"]["uniformity_p_value"] == 0.4
+        assert gof["loo_pit"]["max_pareto_k"] == 0.2
         manifest = read_yaml(artifacts.manifest_path)
         record = manifest["stages"]["fit-plots"]["groups"]["ICPC group1"]
         assert record["outputs"] == [str(path) for path in expected]
@@ -747,7 +767,7 @@ def test_fit_plots_are_drawn_from_saved_fit_and_reused(
 def test_fit_plots_redraw_when_a_new_plot_is_missing(
     tmp_path: Path, fit_mocks: dict[str, MagicMock]
 ) -> None:
-    """A group plotted before the PPC existed gets it without a refit."""
+    """A group plotted before the LOO-PIT existed gets it without a refit."""
     config = _make_fit_config(tmp_path, save_plots=True)
 
     with (
@@ -759,15 +779,15 @@ def test_fit_plots_redraw_when_a_new_plot_is_missing(
     ):
         run_background_analysis(config, stages=("fit-plots",), groups=["BEGe"])
         plot_dir = config.paths.plots_root / "background_fit" / "BEGe"
-        (plot_dir / "ppc.png").unlink()
+        (plot_dir / "loo_pit.png").unlink()
 
         artifacts = run_background_analysis(
             config, stages=("fit-plots",), groups=["BEGe"]
         )
     assert artifacts.stage_status["fit"] == "cached"
     assert artifacts.stage_status["fit-plots"] == "completed"
-    assert (plot_dir / "ppc.png").exists()
-    assert fit_mocks["ppc"].call_count == 2
+    assert (plot_dir / "loo_pit.png").exists()
+    assert fit_mocks["loo_pit"].call_count == 2
     assert fit_mocks["run_fit"].call_count == 1
 
 

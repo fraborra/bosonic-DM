@@ -93,13 +93,30 @@ excluded peak windows, trace plots, and corner plots. The residual plot also
 shows the 95% posterior predictive band of the counts, built from Stan's
 replicated counts `counts_rep`.
 
-Posterior predictive checks (`plot_background_ppc`) compare the data with
-`counts_rep` on the fitted bins. They check the total counts below and above the
-Ar-39 endpoint (`loc + scale`) and the realized chi-square discrepancy
-`sum (n - mu)^2 / mu`, draw by draw. Each check reports the Bayesian p-value
-`P(T_rep >= T_obs)`; values near 0 or 1 mean the model rarely produces data like
-the observed ones. The rank and trace plots check the sampler; these check the
-model.
+Two goodness-of-fit checks use the saved posterior; the rank and trace plots
+check the sampler, these check the model. Both run on the fitted bins only.
+
+- **Posterior predictive check** (`posterior_predictive_checks`,
+  `plot_background_ppc`). The test statistic is the Poisson deviance
+  `D = 2 sum [n ln(n / mu) - (n - mu)]`, computed for each draw on the data and
+  on that draw's `counts_rep`. The **Bayesian p-value** is
+  `P(D(y_rep) >= D(y))`; values near 0 or 1 flag a misfit. It is a global check
+  and tends to be conservative, because the posterior has already seen the data.
+- **LOO-PIT** (`loo_pit_check`, `plot_background_loo_pit`). For each bin, the
+  randomized PIT of the observed count under the leave-one-out predictive
+  distribution, i.e. the posterior mixture of `Poisson(mu_s)` reweighted with
+  that bin's PSIS weights. The Poisson CDF of each draw is used directly, not
+  counts of replicated draws: with 4000 draws a bin with PIT below 1/4000 would
+  get exactly 0, and the uniformity test would then return p ~ 1e-10 even for a
+  correct model. PIT values are uniform for a calibrated model; ArviZ's
+  `uniformity_test` (`pot_c`) gives a **uniformity-test p-value** (frequentist,
+  not a Bayesian p-value). The plot shows the Delta-ECDF with a pointwise 95%
+  band, and the LOO quantile residual `z = Phi^-1(PIT)` against energy, which is
+  standard normal under the model. Local structure, such as an unmodelled line,
+  shows up as adjacent bins with |z| > 3 even when both global p-values look
+  fine: in a toy with an unmodelled 3-bin line both were 0.13, while the line
+  bin had z = 4.6. Pareto k-hat above 0.7 marks bins whose PSIS weights are
+  unreliable.
 
 ### Products
 

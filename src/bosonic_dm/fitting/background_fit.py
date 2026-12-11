@@ -807,8 +807,7 @@ class PredictiveCheck:
     """One posterior predictive test statistic, paired draw by draw.
 
     For posterior draw ``s``, ``observed[s]`` is ``T(y, theta_s)`` and
-    ``replicated[s]`` is ``T(y_rep_s, theta_s)``. Statistics of the data
-    alone (e.g. total counts) have a constant ``observed``.
+    ``replicated[s]`` is ``T(y_rep_s, theta_s)``.
     """
 
     label: str
@@ -821,10 +820,19 @@ class PredictiveCheck:
         return float(np.mean(self.replicated >= self.observed))
 
 
-def _chi2_discrepancy(counts: np.ndarray, expected: np.ndarray) -> np.ndarray:
-    """``sum (n - mu)^2 / mu`` per draw; bins with ``mu = 0`` contribute zero."""
-    with np.errstate(divide="ignore", invalid="ignore"):
-        terms = np.where(expected > 0, (counts - expected) ** 2 / expected, 0.0)
+def _poisson_deviance(counts: np.ndarray, expected: np.ndarray) -> np.ndarray:
+    """``2 sum [n ln(n / mu) - (n - mu)]`` per draw.
+
+    A bin with ``n = 0`` contributes ``2 mu``; bins with ``mu = 0`` contribute
+    zero (they cannot hold counts under the model).
+    """
+    n = np.broadcast_to(counts, np.shape(expected)).astype(float)
+    mu = np.asarray(expected, dtype=float)
+    positive = mu > 0
+    safe_mu = np.where(positive, mu, 1.0)
+    safe_n = np.where(n > 0, n, 1.0)
+    log_term = np.where(n > 0, n * np.log(safe_n / safe_mu), 0.0)
+    terms = np.where(positive, 2.0 * (log_term - (n - mu)), 0.0)
     return terms.sum(axis=-1)
 
 
@@ -833,10 +841,14 @@ def posterior_predictive_checks(
     counts_rep: ArrayLike,
     expected_counts: ArrayLike,
     use_bin: ArrayLike,
-    edges: ArrayLike,
-    endpoint: float | None = None,
 ) -> dict[str, PredictiveCheck]:
-    """Posterior predictive checks of a background fit, on the fitted bins.
+    """Posterior predictive check of a background fit, on the fitted bins.
+
+    The test statistic is the Poisson deviance ``D(y, theta)`` of the fitted
+    bins, the likelihood-ratio statistic against the saturated model. For
+    each posterior draw it is computed on the data and on the replicated
+    counts of that draw (Gelman, Meng and Stern 1996); the Bayesian p-value
+    is ``P(D(y_rep, theta) >= D(y, theta) | y)``.
 
     Parameters
     ----------
@@ -849,69 +861,164 @@ def posterior_predictive_checks(
         Posterior draws of the expected counts, paired with ``counts_rep``.
     use_bin
         Bins that entered the likelihood; the others are ignored.
-    edges
-        Bin edges in keV, shape ``(n_bins + 1,)``.
-    endpoint
-        Ar39 endpoint in keV (``loc + scale``). If it falls inside the range,
-        the total counts are checked below and above it separately.
 
     Returns
     -------
     dict
-        ``total_below_endpoint`` and ``total_above_endpoint`` (or ``total``)
-        and ``chi2``, the realized chi-square discrepancy of Gelman et al.
+        ``{"deviance": PredictiveCheck}``.
     """
     n = np.asarray(counts, dtype=float)
     rep = np.asarray(counts_rep, dtype=float)
     mu = np.asarray(expected_counts, dtype=float)
     used = np.asarray(use_bin, dtype=bool)
-    edge_values = np.asarray(edges, dtype=float)
     if rep.ndim != 2 or rep.shape != mu.shape or rep.shape[1] != n.size:
         msg = (
             f"counts_rep {rep.shape} and expected_counts {mu.shape} must both "
             f"have shape (draws, {n.size})."
         )
         raise ValueError(msg)
+    if used.shape != n.shape:
+        msg = "use_bin needs one entry per bin."
+        raise ValueError(msg)
+    return {
+        "deviance": PredictiveCheck(
+            label="Poisson deviance, fitted bins",
+            observed=_poisson_deviance(n[used], mu[:, used]),
+            replicated=_poisson_deviance(rep[:, used], mu[:, used]),
+        )
+    }
+
+
+@dataclass(frozen=True)
+class LooPitCheck:
+    """Leave-one-out PIT values of the fitted bins and their uniformity test.
+
+    ``pit`` and ``pareto_k`` have one entry per fitted bin, in bin order;
+    ``edges`` and ``use_bin`` describe the full spectrum, so the masked
+    windows can be drawn.
+    """
+
+    pit: np.ndarray
+    pareto_k: np.ndarray
+    edges: np.ndarray
+    use_bin: np.ndarray
+    p_value: float
+    method: str
+
+    @property
+    def energy(self) -> np.ndarray:
+        """Bin centres of the fitted bins in keV."""
+        centres = 0.5 * (self.edges[:-1] + self.edges[1:])
+        return centres[self.use_bin]
+
+
+def loo_pit_check(
+    counts: ArrayLike,
+    expected_counts: ArrayLike,
+    use_bin: ArrayLike,
+    edges: ArrayLike,
+    *,
+    seed: int = 0,
+    method: str = "pot_c",
+) -> LooPitCheck:
+    """LOO-PIT of a background fit, one value per fitted bin.
+
+    For bin ``i`` the PIT is ``P(y~_i < y_i | y_-i) + V_i P(y~_i = y_i | y_-i)``
+    with ``V_i ~ U(0, 1)``, the randomized PIT for counts (Czado et al. 2009).
+    The leave-one-out predictive distribution is the posterior mixture of
+    ``Poisson(mu_si)`` reweighted with the PSIS weights of bin ``i``
+    (Vehtari et al. 2017). The Poisson CDF of every draw is used directly,
+    rather than counting replicated draws: with a few thousand draws a bin
+    whose PIT lies below ``1 / draws`` would otherwise get exactly 0 and
+    break the uniformity test.
+
+    The values are uniform if the model is calibrated. ``p_value`` is the
+    p-value of the uniformity test of ArviZ (``method``, default ``pot_c``,
+    Tasso et al. 2026); it is not a Bayesian p-value.
+
+    Parameters
+    ----------
+    counts
+        Observed counts per bin, shape ``(n_bins,)``.
+    expected_counts
+        Posterior draws of the expected counts, shape ``(draws, n_bins)``.
+    use_bin
+        Bins that entered the likelihood.
+    edges
+        Bin edges in keV, shape ``(n_bins + 1,)``.
+    seed
+        Seed of the randomization ``V_i``.
+    method
+        Uniformity test of ``azstats.uniformity_test``.
+    """
+    import arviz_stats  # noqa: F401, PLC0415  (registers the azstats accessor)
+    import xarray as xr  # noqa: PLC0415
+
+    n = np.asarray(counts, dtype=float)
+    mu_all = np.asarray(expected_counts, dtype=float)
+    used = np.asarray(use_bin, dtype=bool)
+    edge_values = np.asarray(edges, dtype=float)
+    if mu_all.ndim != 2 or mu_all.shape[1] != n.size:
+        msg = f"expected_counts {mu_all.shape} must have shape (draws, {n.size})."
+        raise ValueError(msg)
     if used.shape != n.shape or edge_values.size != n.size + 1:
         msg = "use_bin needs one entry per bin and edges one more."
         raise ValueError(msg)
 
-    centres = 0.5 * (edge_values[:-1] + edge_values[1:])
-    lo, hi = edge_values[0], edge_values[-1]
-    if endpoint is not None and lo < endpoint < hi:
-        regions = (
-            ("total_below_endpoint", f"{lo:g}-{endpoint:g} keV", centres < endpoint),
-            ("total_above_endpoint", f"{endpoint:g}-{hi:g} keV", centres >= endpoint),
-        )
-    else:
-        regions = (("total", f"{lo:g}-{hi:g} keV", np.ones_like(used)),)
+    y = n[used]
+    mu = mu_all[:, used]
+    log_ratios = xr.DataArray(-poisson.logpmf(y, mu), dims=["draw", "fit_bin"])
+    log_weights, pareto_k = log_ratios.azstats.psislw(dim=["draw"])
+    weights = np.exp(log_weights.transpose("draw", "fit_bin").to_numpy())
+    weights /= weights.sum(axis=0)
+    below = (weights * poisson.cdf(y - 1, mu)).sum(axis=0)
+    at = (weights * poisson.pmf(y, mu)).sum(axis=0)
+    v = np.random.default_rng(seed).uniform(size=y.size)
+    pit = np.clip(below + v * at, 0.0, 1.0)
 
-    checks: dict[str, PredictiveCheck] = {}
-    for key, span, region in regions:
-        mask = region & used
-        checks[key] = PredictiveCheck(
-            label=f"Total counts, {span}",
-            observed=np.full(len(rep), n[mask].sum()),
-            replicated=rep[:, mask].sum(axis=1),
-        )
-    checks["chi2"] = PredictiveCheck(
-        label=r"$\chi^2$ discrepancy, fitted bins",
-        observed=_chi2_discrepancy(n[used], mu[:, used]),
-        replicated=_chi2_discrepancy(rep[:, used], mu[:, used]),
+    p_value, _, _ = xr.DataArray(pit, dims=["fit_bin"]).azstats.uniformity_test(
+        dim="fit_bin", method=method
     )
-    return checks
+    return LooPitCheck(
+        pit=pit,
+        pareto_k=np.asarray(pareto_k, dtype=float),
+        edges=edge_values,
+        use_bin=used,
+        p_value=float(p_value),
+        method=method,
+    )
 
 
 def predictive_check_summary(
     checks: Mapping[str, PredictiveCheck],
+    loo_pit: LooPitCheck | None = None,
 ) -> dict[str, dict[str, Any]]:
-    """Plain record of the checks (label, p-value, medians), e.g. for YAML."""
-    return {
+    """Plain record of the checks, e.g. for YAML.
+
+    Posterior predictive checks give a ``bayesian_p_value``; the LOO-PIT
+    gives the ``uniformity_p_value`` of its test, a frequentist p-value of
+    the PIT values, the Pareto k-hat of its PSIS weights, and the number of
+    bins whose quantile residual ``Phi^-1(PIT)`` exceeds 3 in absolute value,
+    with the number expected under the model.
+    """
+    record: dict[str, dict[str, Any]] = {
         key: {
             "label": check.label,
-            "p_value": check.p_value,
+            "bayesian_p_value": check.p_value,
             "observed_median": float(np.median(check.observed)),
             "replicated_median": float(np.median(check.replicated)),
         }
         for key, check in checks.items()
     }
+    if loo_pit is not None:
+        z = norm.ppf(np.clip(loo_pit.pit, 1e-12, 1 - 1e-12))
+        record["loo_pit"] = {
+            "uniformity_p_value": loo_pit.p_value,
+            "method": loo_pit.method,
+            "n_bins": int(loo_pit.pit.size),
+            "max_pareto_k": float(np.max(loo_pit.pareto_k)),
+            "n_pareto_k_above_0p7": int(np.sum(loo_pit.pareto_k > 0.7)),
+            "n_abs_z_above_3": int(np.sum(np.abs(z) > 3)),
+            "expected_abs_z_above_3": float(2 * norm.sf(3) * z.size),
+        }
+    return record

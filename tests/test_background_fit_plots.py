@@ -27,12 +27,14 @@ from bosonic_dm.fitting.background_fit import (
     to_inference_data,
 )
 from bosonic_dm.plotting.background_fit import (
+    background_loo_pit,
     background_predictive_checks,
     excluded_window_excess,
     normalized_residuals,
     plot_background_chains,
     plot_background_corner,
     plot_background_fit_residuals,
+    plot_background_loo_pit,
     plot_background_ppc,
     plot_prior_predictive,
     posterior_band,
@@ -227,12 +229,30 @@ def test_ppc_plot_from_arviz_like_posterior(tmp_path: Path) -> None:
     output = tmp_path / "ppc.png"
     fig = plot_background_ppc(checks, title="toy", output_path=output)
 
-    assert list(checks) == ["total_below_endpoint", "total_above_endpoint", "chi2"]
-    assert len(fig.axes) == 3
+    assert list(checks) == ["deviance"]
+    assert len(fig.axes) == 1
     assert output.stat().st_size > 0
     plt.close(fig)
     with pytest.raises(ValueError, match="counts_rep"):
         background_predictive_checks(_fake_posterior(summary.b_hat), data)
+
+
+def test_loo_pit_plot_from_arviz_like_posterior(tmp_path: Path) -> None:
+    summary, counts = _summary()
+    data = {
+        "counts": counts,
+        "use_bin": summary.used_in_fit.astype(int),
+        "edges": summary.bin_edges,
+    }
+    check = background_loo_pit(_fake_posterior(summary.b_hat), data)
+    output = tmp_path / "loo_pit.png"
+    fig = plot_background_loo_pit(check, title="toy", output_path=output)
+
+    assert check.pit.size == summary.used_in_fit.sum()
+    assert len(fig.axes) == 2
+    assert "uniformity-test p-value" in fig.axes[0].get_title()
+    assert output.stat().st_size > 0
+    plt.close(fig)
 
 
 def test_residual_plot_rejects_posterior_of_another_fit() -> None:
@@ -308,6 +328,10 @@ def test_predictive_checks_agree_between_cmdstan_and_arviz(short_fit) -> None:
     for key, check in from_fit.items():
         assert check.replicated.shape == (200,)
         assert check.p_value == pytest.approx(from_idata[key].p_value)
+
+    pit_fit = background_loo_pit(fit, data)
+    pit_idata = background_loo_pit(to_inference_data(fit, data), data)
+    np.testing.assert_allclose(pit_fit.pit, pit_idata.pit)
 
 
 def test_chain_and_corner_plots_are_saved(short_fit, tmp_path: Path) -> None:

@@ -56,10 +56,12 @@ from bosonic_dm.plotting.background import (
     plot_background_spectrum,
 )
 from bosonic_dm.plotting.background_fit import (
+    background_loo_pit,
     background_predictive_checks,
     plot_background_chains,
     plot_background_corner,
     plot_background_fit_residuals,
+    plot_background_loo_pit,
     plot_background_ppc,
 )
 from bosonic_dm.yaml_io import write_yaml
@@ -82,7 +84,7 @@ BACKGROUND_FIT_OUTPUT_FILES = (
     "expected_counts_draws.npy",
     "summary.yaml",
 )
-BACKGROUND_FIT_PLOT_NAMES = ("residuals", "chains", "corner", "ppc")
+BACKGROUND_FIT_PLOT_NAMES = ("residuals", "chains", "corner", "ppc", "loo_pit")
 _CURRENT_STATUSES = frozenset({"completed", "cached"})
 
 
@@ -397,13 +399,14 @@ def _plot_background_group(
     config: AnalysisConfig,
     group: str,
 ) -> list[Path]:
-    """Draw the residual, chain, corner and PPC plots of one saved group fit.
+    """Draw the residual, chain, corner and goodness-of-fit plots of one group fit.
 
     The plots are drawn from the saved artifacts only: the summary from
     ``load_background_fit``, the fitted data from ``load_stan_data`` and the
     full posterior, with Stan's ``counts_rep``, from ``posterior.nc``. No
-    refit is needed. The PPC p-values are logged and written next to the
-    plot as ``ppc.yaml``.
+    refit is needed. The Bayesian p-value of the deviance and the
+    uniformity-test p-value of the LOO-PIT are logged and written next to
+    the plots as ``ppc.yaml``.
     """
     fit_dir = background_fit_dir(config, group)
     plot_paths = background_fit_plot_paths(config, group)
@@ -430,15 +433,27 @@ def _plot_background_group(
                 posterior, title=group, output_path=plot_paths["corner"]
             )
         )
-        checks = background_predictive_checks(posterior, load_stan_data(fit_dir))
+        stan_data = load_stan_data(fit_dir)
+        checks = background_predictive_checks(posterior, stan_data)
+        loo_pit = background_loo_pit(posterior, stan_data)
         _close(plot_background_ppc(checks, title=group, output_path=plot_paths["ppc"]))
+        _close(
+            plot_background_loo_pit(
+                loo_pit, title=group, output_path=plot_paths["loo_pit"]
+            )
+        )
         write_yaml(
-            predictive_check_summary(checks), plot_paths["ppc"].with_suffix(".yaml")
+            predictive_check_summary(checks, loo_pit),
+            plot_paths["ppc"].with_suffix(".yaml"),
         )
         logger.info(
-            "PPC [%s]: %s",
+            "GoF [%s]: %s; LOO-PIT uniformity p=%.3g (max k-hat %.2f)",
             group,
-            ", ".join(f"{key} p={check.p_value:.2f}" for key, check in checks.items()),
+            ", ".join(
+                f"{key} Bayesian p={check.p_value:.2f}" for key, check in checks.items()
+            ),
+            loo_pit.p_value,
+            float(np.max(loo_pit.pareto_k)),
         )
     finally:
         close = getattr(posterior, "close", None)

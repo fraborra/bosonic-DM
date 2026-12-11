@@ -10,8 +10,9 @@ of ``expected_counts``)::
 
 The posterior variance comes from the thinned draws kept in the fit summary,
 so ``r`` is a predictive pull: approximately standard normal where the model
-describes the data. The exact posterior predictive checks use Stan's
-replicated counts ``counts_rep`` instead (``plot_background_ppc``).
+describes the data. The goodness of fit is checked with the Poisson deviance
+of Stan's replicated counts ``counts_rep`` (``plot_background_ppc``) and with
+the leave-one-out PIT of every fitted bin (``plot_background_loo_pit``).
 """
 
 from __future__ import annotations
@@ -30,7 +31,9 @@ from scipy.stats import norm
 from bosonic_dm.fitting.background_fit import (
     BACKGROUND_PARAMETERS,
     BackgroundFitSummary,
+    LooPitCheck,
     PredictiveCheck,
+    loo_pit_check,
     posterior_predictive_checks,
     sample_prior_predictive,
 )
@@ -164,11 +167,10 @@ def _replicated_counts(posterior: Any) -> np.ndarray | None:
 def background_predictive_checks(
     posterior: Any, stan_data: Mapping[str, Any]
 ) -> dict[str, PredictiveCheck]:
-    """Posterior predictive checks of a saved fit (see ``posterior_predictive_checks``).
+    """Posterior predictive check of a saved fit (see ``posterior_predictive_checks``).
 
     ``posterior`` is the fit's ``cmdstanpy.CmdStanMCMC`` or its ``posterior.nc``;
-    ``stan_data`` the fitted data, e.g. from ``load_stan_data``. The Ar39
-    endpoint is ``loc + scale``.
+    ``stan_data`` the fitted data, e.g. from ``load_stan_data``.
     """
     counts_rep = _replicated_counts(posterior)
     if counts_rep is None:
@@ -179,8 +181,23 @@ def background_predictive_checks(
         counts_rep,
         _bin_draws(posterior),
         stan_data["use_bin"],
+    )
+
+
+def background_loo_pit(
+    posterior: Any, stan_data: Mapping[str, Any], *, seed: int = 0
+) -> LooPitCheck:
+    """LOO-PIT of a saved fit (see ``loo_pit_check``), from ``expected_counts``.
+
+    ``posterior`` is the fit's ``cmdstanpy.CmdStanMCMC`` or its ``posterior.nc``;
+    ``stan_data`` the fitted data, e.g. from ``load_stan_data``.
+    """
+    return loo_pit_check(
+        stan_data["counts"],
+        _bin_draws(posterior),
+        stan_data["use_bin"],
         stan_data["edges"],
-        endpoint=float(stan_data["loc"]) + float(stan_data["scale"]),
+        seed=seed,
     )
 
 
@@ -742,43 +759,128 @@ def plot_background_ppc(
 ) -> Figure:
     """Posterior predictive checks of a background fit, one panel each.
 
-    ``checks`` comes from ``background_predictive_checks``. A statistic of
-    the data alone (total counts) shows the replicated values as a histogram
-    and the observed value as a line. The chi-square discrepancy depends on
-    the draw, so it is shown as ``T(y_rep)`` against ``T(y)`` per draw with
-    the diagonal; the p-value is the fraction of points above it.
-
-    The bottom panels of ``plot_prior_predictive`` show the same totals
-    against the prior, so the two figures can be read side by side. A
-    p-value near 0 or 1 means the fitted model rarely produces data like
-    the observed ones.
+    ``checks`` comes from ``background_predictive_checks``. The discrepancy
+    depends on the draw, so each panel shows the per-draw difference
+    ``T(y_rep, theta) - T(y, theta)``; the Bayesian p-value is the fraction of
+    draws at or above zero (shaded). A value near 0 or 1 means the fitted
+    model rarely produces data like the observed ones.
     """
     fig, axes = plt.subplots(
-        1, len(checks), figsize=(4.2 * len(checks), 3.8), layout="constrained"
+        1, len(checks), figsize=(5.0 * len(checks), 3.8), layout="constrained"
     )
     for ax, check in zip(np.atleast_1d(axes), checks.values(), strict=True):
-        label = f"p = {check.p_value:.2f}"
-        if np.ptp(check.observed) == 0:
-            ax.hist(
-                check.replicated, bins=50, color="C0", alpha=0.5, label="replicated"
-            )
-            ax.axvline(check.observed[0], color="black", lw=1.2, label="data")
-            ax.set(xlabel="Counts")
-            ax.set_yticks([])
-        else:
-            ax.plot(
-                check.observed, check.replicated, ".", ms=1.5, color="C0", alpha=0.4
-            )
-            lims = [
-                min(check.observed.min(), check.replicated.min()),
-                max(check.observed.max(), check.replicated.max()),
-            ]
-            ax.plot(lims, lims, color="black", lw=1.0)
-            ax.set(xlabel=r"$T(y, \theta)$", ylabel=r"$T(y^{\mathrm{rep}}, \theta)$")
-        ax.set_title(f"{check.label}\n{label}", fontsize=10)
-        if ax.get_legend_handles_labels()[0]:
-            ax.legend(fontsize=8)
-    fig.suptitle(title or "Posterior predictive checks")
+        diff = check.replicated - check.observed
+        bins = np.histogram_bin_edges(diff, bins=60)
+        ax.hist(diff[diff < 0], bins=bins, color="C0", alpha=0.6)
+        ax.hist(diff[diff >= 0], bins=bins, color="C3", alpha=0.6)
+        ax.axvline(0.0, color="black", lw=1.0)
+        ax.set(
+            xlabel=r"$D(y^{\mathrm{rep}}, \theta) - D(y, \theta)$",
+            ylabel="Posterior draws",
+        )
+        ax.set_title(
+            f"{check.label}\nBayesian p-value = {check.p_value:.2f}", fontsize=10
+        )
+    fig.suptitle(title or "Posterior predictive check")
+    if output_path is not None:
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        fig.savefig(output_path, dpi=200, bbox_inches="tight")
+    return fig
+
+
+def plot_background_loo_pit(
+    check: LooPitCheck,
+    *,
+    band_prob: float = 0.95,
+    z_flag: float = 3.0,
+    title: str | None = None,
+    output_path: Path | None = None,
+) -> Figure:
+    """LOO-PIT of a background fit: Delta-ECDF and quantile residuals.
+
+    Left: the ECDF of the PIT values minus the uniform CDF, with the
+    pointwise ``band_prob`` band of the ECDF of as many uniform values,
+    ``+- z sqrt(u (1 - u) / N)``. A U shape (ECDF below then above zero)
+    means the predictive distribution is too narrow, an inverted U too
+    wide, and a one-sided shift a bias. The title gives the p-value of the
+    uniformity test (``check.method``), not a Bayesian p-value.
+
+    Right: the LOO quantile residual ``z = Phi^-1(PIT)`` of each fitted bin
+    against its energy, with the windows left out of the fit in grey. ``z``
+    is standard normal under the model, so a few adjacent bins beyond
+    ``z_flag`` (red) mark local structure, e.g. an unmodelled line, that a
+    global test over all bins dilutes.
+    """
+    pit = np.sort(check.pit)
+    n_bins = pit.size
+    grid = np.linspace(0.0, 1.0, 501)
+    ecdf = np.searchsorted(pit, grid, side="right") / n_bins
+    z = norm.ppf(0.5 + band_prob / 2)
+    half = z * np.sqrt(grid * (1 - grid) / n_bins)
+
+    fig, (ax_ecdf, ax_energy) = plt.subplots(
+        1,
+        2,
+        figsize=(11, 4.0),
+        layout="constrained",
+        gridspec_kw={"width_ratios": [1, 1.6]},
+    )
+    ax_ecdf.fill_between(
+        grid,
+        -half,
+        half,
+        color="grey",
+        alpha=0.25,
+        lw=0,
+        label=f"{band_prob:.0%} pointwise, uniform",
+    )
+    ax_ecdf.axhline(0.0, color="black", lw=0.8)
+    ax_ecdf.step(grid, ecdf - grid, where="post", color="C0", lw=1.4, label="LOO-PIT")
+    ax_ecdf.set(
+        xlim=(0, 1),
+        xlabel="PIT value $u$",
+        ylabel=r"$\mathrm{ECDF}(u) - u$",
+        title=(
+            f"{n_bins} fitted bins, uniformity-test p-value = {check.p_value:.2g}"
+            f" ({check.method})"
+        ),
+    )
+    ax_ecdf.title.set_fontsize(10)
+    top = 1.4 * max(np.max(np.abs(ecdf - grid)), np.max(half))
+    ax_ecdf.set_ylim(-top, top)
+    ax_ecdf.legend(fontsize=8, loc="upper center", ncols=2, frameon=False)
+
+    edges = check.edges
+    for idx in _excluded_windows(check.use_bin):
+        ax_energy.axvspan(
+            edges[idx[0]], edges[idx[-1] + 1], color="grey", alpha=0.3, lw=0
+        )
+    z = norm.ppf(np.clip(check.pit, 1e-12, 1 - 1e-12))
+    flagged = np.abs(z) > z_flag
+    ax_energy.plot(check.energy[~flagged], z[~flagged], ".", ms=2.0, color="C0")
+    ax_energy.plot(
+        check.energy[flagged],
+        z[flagged],
+        ".",
+        ms=5.0,
+        color="C3",
+        label=rf"$|z| > {z_flag:g}$: {flagged.sum()} bins"
+        rf" (expected {2 * norm.sf(z_flag) * z.size:.1f})",
+    )
+    for level in (-z_flag, z_flag):
+        ax_energy.axhline(level, color="black", lw=0.6, ls="--")
+    ax_energy.axhline(0.0, color="black", lw=0.6)
+    zmax = max(np.max(np.abs(z)), z_flag) * 1.15
+    ax_energy.legend(fontsize=8, loc="upper right", frameon=False)
+    ax_energy.set(
+        xlim=(edges[0], edges[-1]),
+        ylim=(-zmax, zmax),
+        xlabel="Energy [keV]",
+        ylabel=r"LOO quantile residual $\Phi^{-1}(u)$",
+        title=f"max Pareto $\\hat{{k}}$ = {np.max(check.pareto_k):.2f}",
+    )
+    ax_energy.title.set_fontsize(10)
+    fig.suptitle(title or "Leave-one-out PIT")
     if output_path is not None:
         output_path.parent.mkdir(parents=True, exist_ok=True)
         fig.savefig(output_path, dpi=200, bbox_inches="tight")
