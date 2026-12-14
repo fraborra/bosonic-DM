@@ -230,6 +230,11 @@ Choose a model with `--signal-model alp` or `--signal-model dark-photon` in
 limited to the range common to both efficiency tables and the rate table. The
 output YAML records `signal_model`, `rate_table` and both `efficiency_tables`.
 
+The simulated grid stops at 1020 keV. `analysis.efficiency_extrapolate_to_keV`
+(1022 in `configs/nersc.yaml`) holds every group efficiency, of each channel, at
+its last simulated value and uncertainty up to that mass (at most one grid
+step).
+
 ### Rate table and coupling limits
 
 `bosonic_dm.physics.rates` computes the absorption rate per unit `g_phi`

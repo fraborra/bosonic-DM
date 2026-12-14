@@ -17,6 +17,9 @@ analysis:
     - 500
     - 1000
 
+  # Hold the group efficiencies at the last simulated energy up to this
+  # mass in keV (at most one grid step), e.g. 1022. null: no extension.
+  efficiency_extrapolate_to_keV: null
   fep_window:
     half_width_fwhm: 2.0
 

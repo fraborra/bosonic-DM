@@ -31,6 +31,7 @@ from bosonic_dm.fitting.signal_template import (
     BackgroundPrediction,
     GroupEfficiency,
     combine_group_efficiencies,
+    extend_efficiency,
     group_efficiency,
     load_background_prediction,
 )
@@ -51,6 +52,7 @@ class SignalInputs:
     efficiency_tables: tuple[Path, ...]
     signal_model: str | None = None
     rate_table: Path | None = None
+    efficiency_extrapolate_to_keV: float | None = None
 
     @property
     def provenance(self) -> dict[str, object]:
@@ -65,6 +67,7 @@ class SignalInputs:
             "signal_model": self.signal_model,
             "rate_table": None if self.rate_table is None else str(self.rate_table),
             "efficiency_tables": [str(path) for path in self.efficiency_tables],
+            "efficiency_extrapolate_to_keV": self.efficiency_extrapolate_to_keV,
         }
 
     @property
@@ -138,9 +141,15 @@ def load_signal_inputs(
 
     def efficiencies_of(name: str) -> tuple[Path, dict[str, GroupEfficiency]]:
         path = efficiency_table_path(config.paths.dictionaries_root, name)
-        return path, group_efficiency(
+        per_group = group_efficiency(
             load_efficiency_table(path), groups_dict, selection=selection
         )
+        return path, {
+            group: extend_efficiency(
+                eff, config.efficiency_extrapolate_to_keV, group=f"{name}/{group}"
+            )
+            for group, eff in per_group.items()
+        }
 
     if signal_model is None:
         table_path, efficiencies = efficiencies_of(interaction)
@@ -151,6 +160,7 @@ def load_signal_inputs(
             group_efficiencies=efficiencies,
             fit_dirs=fit_dirs,
             efficiency_tables=(table_path,),
+            efficiency_extrapolate_to_keV=config.efficiency_extrapolate_to_keV,
         )
 
     model = get_signal_model(signal_model)
@@ -177,6 +187,7 @@ def load_signal_inputs(
         efficiency_tables=(abs_path, compton_path),
         signal_model=model.name,
         rate_table=rate_path,
+        efficiency_extrapolate_to_keV=config.efficiency_extrapolate_to_keV,
     )
 
 

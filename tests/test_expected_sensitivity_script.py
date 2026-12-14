@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import importlib.util
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -51,6 +52,19 @@ def test_load_signal_inputs_reads_the_pipeline_outputs(config: AnalysisConfig) -
         "groups_dict",
         "group_efficiencies",
     }
+
+
+def test_load_signal_inputs_extends_the_efficiency(config: AnalysisConfig) -> None:
+    last = load_signal_inputs(config).group_efficiencies["B"]
+    extended = load_signal_inputs(
+        replace(config, efficiency_extrapolate_to_keV=last.energies_keV[-1] + 2.0)
+    )
+    efficiency = extended.group_efficiencies["B"]
+    assert efficiency.energies_keV[-1] == pytest.approx(last.energies_keV[-1] + 2.0)
+    assert efficiency.efficiency[-1] == pytest.approx(last.efficiency[-1])
+    assert extended.provenance["efficiency_extrapolate_to_keV"] == pytest.approx(
+        last.energies_keV[-1] + 2.0
+    )
 
 
 def test_load_signal_inputs_rejects_unknown_groups(config: AnalysisConfig) -> None:

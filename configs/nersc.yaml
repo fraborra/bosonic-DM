@@ -17,6 +17,9 @@ analysis:
     start: 100
     stop: 1020
     step: 10
+  # The simulation stops at 1020 keV: hold the efficiency at that value up
+  # to 1022 keV (decided 2026-12-14). null: no extension.
+  efficiency_extrapolate_to_keV: 1022
   fep_window:
     half_width_fwhm: 2.0
 

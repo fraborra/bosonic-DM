@@ -17,6 +17,7 @@ from bosonic_dm.fitting.signal_template import (
     GroupEfficiency,
     build_signal_window,
     calibration_offset,
+    extend_efficiency,
     gaussian_bin_probabilities,
     group_centroid_offset,
     group_efficiency,
@@ -514,3 +515,22 @@ def test_signal_window_applies_calibration_offset() -> None:
                 shifted.bin_edges, 500.0 + expected, group.sigma_keV
             ),
         )
+
+
+def test_extend_efficiency_holds_the_last_value() -> None:
+    eff = GroupEfficiency(
+        np.array([1000.0, 1010.0, 1020.0]),
+        np.array([0.52, 0.51, 0.50]),
+        np.array([0.004, 0.004, 0.003]),
+        np.array([10.0, 10.0, 10.0]),
+    )
+    extended = extend_efficiency(eff, 1022.0, group="B")
+    np.testing.assert_allclose(extended.energies_keV, [1000, 1010, 1020, 1022])
+    assert extended.at(1022.0)[0] == pytest.approx(0.50)
+    assert extended.at(1021.0)[0] == pytest.approx(0.50)
+    assert extended.efficiency_unc[-1] == pytest.approx(0.003)
+    assert extended.exposure_kg_yr[-1] == pytest.approx(10.0)
+    assert extend_efficiency(eff, None) is eff
+    assert extend_efficiency(eff, 1015.0) is eff
+    with pytest.raises(ValueError, match="last grid step"):
+        extend_efficiency(eff, 1031.0)

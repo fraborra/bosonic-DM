@@ -513,6 +513,63 @@ def combine_group_efficiencies(
     )
 
 
+def extend_efficiency(
+    efficiency: GroupEfficiency,
+    up_to_keV: float | None,
+    *,
+    group: str = "",
+) -> GroupEfficiency:
+    """Hold the efficiency at its last simulated energy up to ``up_to_keV``.
+
+    Adds one grid point at ``up_to_keV`` with the efficiency, uncertainty and
+    exposure of the last simulated energy, so masses between the two are no
+    longer dropped (e.g. 1021-1022 keV from the 1020 keV simulation).
+
+    Parameters
+    ----------
+    efficiency
+        Group efficiency on the simulated grid.
+    up_to_keV
+        Highest mass to cover; None or a value inside the grid leaves the
+        efficiency unchanged.
+    group
+        Group name, for the log message.
+
+    Raises
+    ------
+    ValueError
+        If the extension is longer than the last grid step, or the grid has
+        fewer than two energies.
+    """
+    energies = efficiency.energies_keV
+    if up_to_keV is None or up_to_keV <= energies[-1]:
+        return efficiency
+    if len(energies) < 2:
+        msg = "Extending an efficiency needs at least two simulated energies."
+        raise ValueError(msg)
+    step = energies[-1] - energies[-2]
+    distance = up_to_keV - energies[-1]
+    if distance > step:
+        msg = (
+            f"Extending the efficiency from {energies[-1]} to {up_to_keV} keV "
+            f"is longer than the last grid step ({step} keV)."
+        )
+        raise ValueError(msg)
+    logger.info(
+        "Group %r: efficiency held at its %g keV value up to %g keV (%.4g).",
+        group,
+        energies[-1],
+        up_to_keV,
+        efficiency.efficiency[-1],
+    )
+    return GroupEfficiency(
+        np.append(energies, up_to_keV),
+        np.append(efficiency.efficiency, efficiency.efficiency[-1]),
+        np.append(efficiency.efficiency_unc, efficiency.efficiency_unc[-1]),
+        np.append(efficiency.exposure_kg_yr, efficiency.exposure_kg_yr[-1]),
+    )
+
+
 def interpolate_efficiency(
     energies_keV: Sequence[float] | np.ndarray,
     values: Sequence[float] | np.ndarray,

@@ -215,3 +215,16 @@ def test_invalid_background_fit_section_is_rejected(
 def test_background_fit_config_rejects_unknown_model() -> None:
     with pytest.raises(ValueError, match="no_linear"):
         BackgroundFitConfig(model="linear")
+
+
+def test_efficiency_extrapolation_is_read(tmp_path: Path) -> None:
+    config = load_analysis_config(
+        _write_config(tmp_path, "  efficiency_extrapolate_to_keV: 1022")
+    )
+    assert config.efficiency_extrapolate_to_keV == pytest.approx(1022.0)
+    default = load_analysis_config(_write_config(tmp_path, ""))
+    assert default.efficiency_extrapolate_to_keV is None
+    with pytest.raises(ValueError, match="positive number or null"):
+        load_analysis_config(
+            _write_config(tmp_path, "  efficiency_extrapolate_to_keV: yes")
+        )
