@@ -20,6 +20,10 @@ from bosonic_dm.plotting.utils import true_runs
 BAND_95_COLOR = "#ffcc00"
 BAND_68_COLOR = "#00b140"
 RATE_LABEL = r"$R_{90}$ [counts / (kg yr)]"
+COUPLING_LABELS = {
+    "alp": r"upper limit on $g_{ae}$",
+    "dark-photon": r"upper limit on $\kappa$",
+}
 
 
 def plot_brazil(
@@ -94,6 +98,7 @@ def plot_expected_limits(
     ax: Axes | None = None,
     title: str | None = None,
     ylabel: str = RATE_LABEL,
+    prefix: str = "r90",
     output_path: str | Path | None = None,
 ) -> Figure:
     """Brazil plot of the expected upper limit versus DM mass.
@@ -112,6 +117,9 @@ def plot_expected_limits(
         Axes title.
     ylabel
         Y-axis label.
+    prefix
+        Prefix of the limit columns: ``"r90"`` for the rate, ``"g90"`` for
+        the coupling (``signal_models.coupling_summary``).
     output_path
         Optional file to save the figure to.
     """
@@ -137,25 +145,76 @@ def plot_expected_limits(
 
     plot_brazil(
         mass,
-        table["r90_median"].to_numpy(),
-        table["r90_q16"].to_numpy(),
-        table["r90_q84"].to_numpy(),
-        table["r90_q025"].to_numpy(),
-        table["r90_q975"].to_numpy(),
+        table[f"{prefix}_median"].to_numpy(),
+        table[f"{prefix}_q16"].to_numpy(),
+        table[f"{prefix}_q84"].to_numpy(),
+        table[f"{prefix}_q025"].to_numpy(),
+        table[f"{prefix}_q975"].to_numpy(),
         ax=ax,
         ylabel=ylabel,
         title=title,
     )
-    if "r90_asimov" in table.columns:
+    if f"{prefix}_asimov" in table.columns:
         ax.plot(
             mass,
-            table["r90_asimov"].to_numpy(),
+            table[f"{prefix}_asimov"].to_numpy(),
             ":",
             color="0.3",
             lw=1.0,
             label="Asimov",
         )
     ax.legend(loc="best", frameon=False)
+    if output_path is not None:
+        fig.savefig(output_path, dpi=150)
+    return fig
+
+
+def plot_expected_coupling(
+    summary: pl.DataFrame,
+    model: str,
+    *,
+    note: str | None = None,
+    ax: Axes | None = None,
+    title: str | None = None,
+    output_path: str | Path | None = None,
+) -> Figure:
+    """Brazil plot of the expected coupling limit (``g_ae`` or ``kappa``).
+
+    Parameters
+    ----------
+    summary
+        ``ExpectedLimits.summary`` with the ``g90_*`` columns of
+        ``signal_models.coupling_summary``.
+    model
+        ``"alp"`` or ``"dark-photon"``; picks the y label.
+    note
+        Text written in the lower right corner, e.g. the theory inputs.
+    ax, title, output_path
+        As in ``plot_expected_limits``.
+    """
+    if model not in COUPLING_LABELS:
+        msg = f"Unknown model {model!r}; choose one of {sorted(COUPLING_LABELS)}."
+        raise ValueError(msg)
+    if ax is None:
+        _, ax = plt.subplots(figsize=(9, 5))
+    fig = plot_expected_limits(
+        summary,
+        ax=ax,
+        title=title,
+        ylabel=COUPLING_LABELS[model],
+        prefix="g90",
+    )
+    if note:
+        ax.text(
+            0.99,
+            0.02,
+            note,
+            transform=ax.transAxes,
+            ha="right",
+            va="bottom",
+            fontsize=8,
+            color="0.3",
+        )
     if output_path is not None:
         fig.savefig(output_path, dpi=150)
     return fig

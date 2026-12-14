@@ -230,6 +230,33 @@ Choose a model with `--signal-model alp` or `--signal-model dark-photon` in
 limited to the range common to both efficiency tables and the rate table. The
 output YAML records `signal_model`, `rate_table` and both `efficiency_tables`.
 
+### Rate table and coupling limits
+
+`bosonic_dm.physics.rates` computes the absorption rate per unit `g_phi`
+(Pospelov et al., PRD 78, 115012):
+
+    R_abs = K / A * g_ae^2  * (m/keV) * (sigma_pe/b)    (ALP)
+    R_abs = K / A * kappa^2 * (keV/m) * (sigma_pe/b)    (dark photon)
+
+`K` comes from the constants: `1.467e19` and `4.68e23` per kg d for
+`rho_DM = 0.3 GeV/cm^3` (as PandaX-4T); GERDA uses the rounded `1.2e19` and
+`4e23`, so its g limit is ~10% (ALP) / ~8% (DP) weaker for the same rate.
+Defaults: `rho_DM = 0.3 GeV/cm^3`, `A = 76`, `sigma_pe` of Ge from NIST XCOM in
+`<inputs_root>/theory/ge_sigma_pe_xcom.csv` (columns `energy_keV, sigma_pe_b`,
+log-log interpolation). `rate_compton` is written as 0 until the Compton-like
+rate is implemented, so such a table gives absorption only.
+
+`scripts/coupling_limits.py` converts the output of `expected_sensitivity.py` to
+`g = sqrt(R90 / (365.25 * R_abs(m)))` per quantile (the map is monotonic) and
+draws the Brazil plot of `g_ae` or `kappa`. It takes the model and rate table
+recorded with the limits, or `--model` for absorption-only limits;
+`--write-rate-table` builds the table first.
+
+```bash
+PYTHONPATH=src pixi run python3 scripts/coupling_limits.py \
+    --limits-dir <expected_sensitivity outdir> --model alp --write-rate-table
+```
+
 ### Checking one mass
 
 `scripts/signal_fit_one_mass.py` runs the chain above at one mass from the
@@ -263,5 +290,5 @@ fits the toy, so a wrong exposure or efficiency cancels. `--unblind` fits the
 observed counts instead of a toy.
 
 The reported limit is conditional on the fixed `B_hat` and the nominal response.
-A mass scan, pseudo-experiments, and the conversion to a coupling are not
-implemented yet.
+The mass scan, pseudo-experiments and the conversion to a coupling are in
+`expected_sensitivity.py` and `coupling_limits.py` (above).

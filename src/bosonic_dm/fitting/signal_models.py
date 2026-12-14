@@ -146,3 +146,71 @@ def load_rate_table(path: str | Path) -> RateTable:
     return RateTable(
         *(table[c].cast(pl.Float64).to_numpy() for c in RATE_TABLE_COLUMNS)
     )
+
+
+DAYS_PER_YEAR = 365.25
+
+# Columns of ``ExpectedLimits.summary`` that are rate limits.
+RATE_LIMIT_PREFIX = "r90"
+COUPLING_LIMIT_PREFIX = "g90"
+
+
+def coupling_from_rate(
+    rate: float | np.ndarray,
+    mass_keV: float | np.ndarray,
+    table: RateTable,
+) -> np.ndarray:
+    """Convert an absorption-rate limit to a coupling limit.
+
+    ``g = sqrt(R / (365.25 * R_abs(m)))``: ``g_ae`` for an ALP, ``kappa`` for
+    a dark photon. ``R`` is in counts/(kg yr), ``R_abs`` (``table``) in
+    1/(kg d) per unit ``g_phi = g**2``. The map is monotonic, so quantiles of
+    ``R`` map to the same quantiles of ``g``.
+
+    Raises
+    ------
+    ValueError
+        If a mass is outside the table or a rate is negative.
+    """
+    rate_arr, mass_arr = np.broadcast_arrays(
+        np.asarray(rate, dtype=float), np.asarray(mass_keV, dtype=float)
+    )
+    if np.any(rate_arr < 0):
+        msg = "Rate limits must be non-negative."
+        raise ValueError(msg)
+    rate_abs = np.array([table.rate_abs_at(float(m)) for m in mass_arr.ravel()])
+    g_phi = rate_arr / (DAYS_PER_YEAR * rate_abs.reshape(mass_arr.shape))
+    return np.sqrt(g_phi)
+
+
+def coupling_summary(summary: pl.DataFrame, table: RateTable) -> pl.DataFrame:
+    """Add a ``g90_*`` coupling column for every ``r90_*`` column of ``summary``.
+
+    ``summary`` is ``ExpectedLimits.summary`` (rates in counts/(kg yr)). An
+    ``r90_<x>_mcse`` column is propagated linearly from ``r90_<x>``:
+    ``sigma_g = g * sigma_R / (2 R)``. Masses outside ``table`` raise
+    ``ValueError``.
+    """
+    mass = summary["mass_keV"].to_numpy()
+    prefix = f"{RATE_LIMIT_PREFIX}_"
+    names = [
+        name
+        for name in summary.columns
+        if name.startswith(prefix) and summary[name].dtype.is_numeric()
+    ]
+    limits = {
+        name: coupling_from_rate(summary[name].to_numpy(), mass, table)
+        for name in names
+        if not name.endswith("_mcse")
+    }
+    columns = {**limits}
+    for name in names:
+        center = name.removesuffix("_mcse")
+        if name.endswith("_mcse") and center in limits:
+            rate = summary[center].to_numpy()
+            with np.errstate(divide="ignore", invalid="ignore"):
+                columns[name] = limits[center] * summary[name].to_numpy() / (2 * rate)
+    return summary.with_columns(
+        pl.Series(COUPLING_LIMIT_PREFIX + name.removeprefix(RATE_LIMIT_PREFIX), values)
+        for name, values in columns.items()
+    )
