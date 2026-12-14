@@ -65,8 +65,11 @@ from bosonic_dm.fitting.signal_fit import SIGNAL_STAN_FILE
 from bosonic_dm.fitting.signal_template import build_signal_window
 from bosonic_dm.pipeline.sensitivity import (
     SignalInputs,
+    add_signal_arguments,
+    check_signal_arguments,
     load_signal_inputs,
     parse_masses,
+    signal_kwargs,
     usable_masses,
 )
 from bosonic_dm.plotting.sensitivity import plot_stan_grid_comparison
@@ -209,7 +212,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--credibility", type=float, default=0.9)
     parser.add_argument("--half-width", type=float, default=12.5)
     parser.add_argument("--exposure-key", default="expo")
-    parser.add_argument("--interaction", default="axio-electric")
+    add_signal_arguments(parser)
     parser.add_argument("--selection", default="all", help="Efficiency selection.")
     parser.add_argument(
         "--groups", nargs="+", default=None, help="Groups to use (default: all)."
@@ -232,6 +235,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--overwrite", action="store_true")
     parser.add_argument("--compare-only", action="store_true")
     args = parser.parse_args(argv)
+    check_signal_arguments(parser, args)
     if args.toys is None:
         args.toys = (0, args.n_toys)
     if args.toys[1] > args.n_toys:
@@ -468,9 +472,8 @@ def compare_stage(
             },
             "inputs": {
                 "config": str(args.config),
-                "interaction": args.interaction,
+                **inputs.provenance,
                 "selection": args.selection,
-                "efficiency_table": str(inputs.efficiency_table),
                 "background_fit_dirs": {
                     name: str(path) for name, path in inputs.fit_dirs.items()
                 },
@@ -504,8 +507,8 @@ def main(argv: Sequence[str] | None = None) -> None:
     inputs = load_signal_inputs(
         config,
         groups=args.groups,
-        interaction=args.interaction,
         selection=args.selection,
+        **signal_kwargs(args),
     )
     ranges = {
         name: (float(e.energies_keV[0]), float(e.energies_keV[-1]))

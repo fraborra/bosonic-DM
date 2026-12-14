@@ -51,7 +51,13 @@ from bosonic_dm.fitting.signal_template import (
     SignalWindow,
     build_signal_window,
 )
-from bosonic_dm.pipeline.sensitivity import load_signal_inputs
+from bosonic_dm.pipeline.sensitivity import (
+    add_signal_arguments,
+    check_signal_arguments,
+    load_signal_inputs,
+    signal_kwargs,
+    signal_provenance,
+)
 from bosonic_dm.plotting.signal_fit import plot_window_fit
 from bosonic_dm.yaml_io import write_yaml
 
@@ -64,7 +70,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--config", type=Path, required=True, help="Analysis YAML.")
     parser.add_argument("--mass", type=float, required=True, help="DM mass [keV].")
     parser.add_argument("--outdir", type=Path, required=True)
-    parser.add_argument("--interaction", default="axio-electric")
+    add_signal_arguments(parser)
     parser.add_argument("--selection", default="all", help="Efficiency selection.")
     parser.add_argument(
         "--groups", nargs="+", default=None, help="Groups to use (default: all)."
@@ -85,6 +91,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         help="Fit the observed counts instead of a toy.",
     )
     args = parser.parse_args(argv)
+    check_signal_arguments(parser, args)
     if args.inject < 0:
         parser.error("--inject must be nonnegative.")
     return args
@@ -98,10 +105,17 @@ def load_window(
     interaction: str = "axio-electric",
     selection: str = "all",
     half_width_keV: float = 12.5,
+    signal_model: str | None = None,
+    rate_table: Path | None = None,
 ) -> SignalWindow:
     """Build the signal window at one mass from the pipeline outputs."""
     inputs = load_signal_inputs(
-        config, groups=groups, interaction=interaction, selection=selection
+        config,
+        groups=groups,
+        interaction=interaction,
+        selection=selection,
+        signal_model=signal_model,
+        rate_table=rate_table,
     )
     return build_signal_window(
         mass_keV,
@@ -303,9 +317,9 @@ def main(argv: Sequence[str] | None = None) -> None:
         config,
         args.mass,
         groups=args.groups,
-        interaction=args.interaction,
         selection=args.selection,
         half_width_keV=args.half_width,
+        **signal_kwargs(args),
     )
     logger.info(
         "m = %g keV, window [%g, %g] keV, %s",
@@ -325,7 +339,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         credibility=args.credibility,
         provenance={
             "config": str(args.config),
-            "interaction": args.interaction,
+            **signal_provenance(args),
             "selection": args.selection,
         },
     )

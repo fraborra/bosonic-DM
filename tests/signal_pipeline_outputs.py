@@ -60,6 +60,27 @@ def _efficiency_entry(efficiency: float, expo: float) -> dict:
     }
 
 
+def write_interaction_efficiency(
+    config: AnalysisConfig, interaction: str, efficiency: float
+) -> Path:
+    """Write a flat efficiency table of ``interaction`` at 200 and 400 keV."""
+    table = {
+        energy: {
+            "D4": {
+                "period_runs": {
+                    period: {"r000": _efficiency_entry(efficiency, 3.0)}
+                    for period in ("p03", "p04")
+                }
+            }
+        }
+        for energy in (200, 400)
+    }
+    path = efficiency_table_path(config.paths.dictionaries_root, interaction)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    write_efficiency_table(efficiency_table(table), path)
+    return path
+
+
 def write_signal_pipeline_outputs(tmp_path: Path) -> AnalysisConfig:
     """Write ``config.yaml`` and the outputs it names; return the config."""
     inputs = tmp_path / "inputs"
@@ -102,20 +123,7 @@ output: {{}}
         yaml.safe_dump(eres), encoding="utf-8"
     )
 
-    efficiency = {
-        energy: {
-            "D4": {
-                "period_runs": {
-                    period: {"r000": _efficiency_entry(0.5, 3.0)}
-                    for period in ("p03", "p04")
-                }
-            }
-        }
-        for energy in (200, 400)
-    }
-    path = efficiency_table_path(config.paths.dictionaries_root, "axio-electric")
-    path.parent.mkdir(parents=True, exist_ok=True)
-    write_efficiency_table(efficiency_table(efficiency), path)
+    write_interaction_efficiency(config, "axio-electric", 0.5)
 
     fit_dir = background_fit_dir(config, "B")
     fit_dir.mkdir(parents=True)

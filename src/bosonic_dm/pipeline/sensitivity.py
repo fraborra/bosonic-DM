@@ -21,9 +21,16 @@ from dbetto import AttrsDict, Props
 
 from bosonic_dm.config import AnalysisConfig
 from bosonic_dm.efficiency import efficiency_table_path, load_efficiency_table
+from bosonic_dm.fitting.signal_models import (
+    SIGNAL_MODELS,
+    get_signal_model,
+    load_rate_table,
+    rate_table_path,
+)
 from bosonic_dm.fitting.signal_template import (
     BackgroundPrediction,
     GroupEfficiency,
+    combine_group_efficiencies,
     group_efficiency,
     load_background_prediction,
 )
@@ -41,7 +48,24 @@ class SignalInputs:
     eres_dict: AttrsDict
     group_efficiencies: dict[str, GroupEfficiency]
     fit_dirs: dict[str, Path]
-    efficiency_table: Path
+    efficiency_tables: tuple[Path, ...]
+    signal_model: str | None = None
+    rate_table: Path | None = None
+
+    @property
+    def provenance(self) -> dict[str, object]:
+        """Signal inputs for the output YAML."""
+        interaction = (
+            None
+            if self.signal_model is not None
+            else self.efficiency_tables[0].stem.removesuffix("_efficiency")
+        )
+        return {
+            "interaction": interaction,
+            "signal_model": self.signal_model,
+            "rate_table": None if self.rate_table is None else str(self.rate_table),
+            "efficiency_tables": [str(path) for path in self.efficiency_tables],
+        }
 
     @property
     def window_options(self) -> dict[str, object]:
@@ -59,6 +83,8 @@ def load_signal_inputs(
     groups: Sequence[str] | None = None,
     interaction: str = "axio-electric",
     selection: str = "all",
+    signal_model: str | None = None,
+    rate_table: str | Path | None = None,
 ) -> SignalInputs:
     """Read the background fits, groups, resolution and efficiencies.
 
@@ -72,6 +98,14 @@ def load_signal_inputs(
         Interaction of the efficiency table, e.g. ``"axio-electric"``.
     selection
         Efficiency selection.
+    signal_model
+        Signal model of ``bosonic_dm.fitting.signal_models``, e.g.
+        ``"dark-photon"``. When given, ``interaction`` is ignored and the
+        absorption and Compton-like efficiencies are summed per group with
+        the rate ratio of ``rate_table``.
+    rate_table
+        Rate table of the signal model; default
+        ``signal_models.rate_table_path(config, signal_model)``.
 
     Returns
     -------
@@ -101,17 +135,48 @@ def load_signal_inputs(
 
     eres_path = config.paths.inputs_root / "dictionaries" / "eres_dict.yaml"
     eres_dict = Props.read_from(str(eres_path))
-    table_path = efficiency_table_path(config.paths.dictionaries_root, interaction)
-    efficiencies = group_efficiency(
-        load_efficiency_table(table_path), groups_dict, selection=selection
+
+    def efficiencies_of(name: str) -> tuple[Path, dict[str, GroupEfficiency]]:
+        path = efficiency_table_path(config.paths.dictionaries_root, name)
+        return path, group_efficiency(
+            load_efficiency_table(path), groups_dict, selection=selection
+        )
+
+    if signal_model is None:
+        table_path, efficiencies = efficiencies_of(interaction)
+        return SignalInputs(
+            backgrounds=backgrounds,
+            groups_dict=groups_dict,
+            eres_dict=eres_dict,
+            group_efficiencies=efficiencies,
+            fit_dirs=fit_dirs,
+            efficiency_tables=(table_path,),
+        )
+
+    model = get_signal_model(signal_model)
+    rate_path = (
+        Path(rate_table)
+        if rate_table is not None
+        else rate_table_path(config, model.name)
     )
+    rates = load_rate_table(rate_path)
+    abs_path, absorption = efficiencies_of(model.absorption)
+    compton_path, compton = efficiencies_of(model.compton)
+    combined = {
+        name: combine_group_efficiencies(
+            absorption[name], compton[name], rates.mass_keV, rates.xi, group=name
+        )
+        for name in names
+    }
     return SignalInputs(
         backgrounds=backgrounds,
         groups_dict=groups_dict,
         eres_dict=eres_dict,
-        group_efficiencies=efficiencies,
+        group_efficiencies=combined,
         fit_dirs=fit_dirs,
-        efficiency_table=table_path,
+        efficiency_tables=(abs_path, compton_path),
+        signal_model=model.name,
+        rate_table=rate_path,
     )
 
 
@@ -176,3 +241,58 @@ def usable_masses(
             high,
         )
     return masses[keep]
+
+
+def add_signal_arguments(parser: argparse.ArgumentParser) -> None:
+    """Add ``--interaction``, ``--signal-model`` and ``--rate-table``.
+
+    ``--interaction`` fits one simulated channel; ``--signal-model`` sums the
+    absorption and Compton-like channels of a model (``signal_models``). The
+    two are mutually exclusive. Call ``check_signal_arguments`` after parsing.
+    """
+    signal = parser.add_mutually_exclusive_group()
+    signal.add_argument(
+        "--interaction",
+        default="axio-electric",
+        help="Single simulated channel, e.g. axio-electric or dark-compton.",
+    )
+    signal.add_argument(
+        "--signal-model",
+        choices=sorted(SIGNAL_MODELS),
+        default=None,
+        help="Sum absorption and Compton-like efficiencies with the model rate ratio.",
+    )
+    parser.add_argument(
+        "--rate-table",
+        type=Path,
+        default=None,
+        help="Rate table of --signal-model; default <inputs>/theory/<model>_rates.csv.",
+    )
+
+
+def check_signal_arguments(
+    parser: argparse.ArgumentParser, args: argparse.Namespace
+) -> None:
+    """Reject ``--rate-table`` without ``--signal-model``."""
+    if args.rate_table is not None and args.signal_model is None:
+        parser.error("--rate-table needs --signal-model.")
+
+
+def signal_kwargs(args: argparse.Namespace) -> dict[str, object]:
+    """Keyword arguments of ``load_signal_inputs`` from the parsed arguments."""
+    return {
+        "interaction": args.interaction,
+        "signal_model": args.signal_model,
+        "rate_table": args.rate_table,
+    }
+
+
+def signal_provenance(args: argparse.Namespace) -> dict[str, object]:
+    """Signal choice for the output YAML: interaction or model and rate table."""
+    if args.signal_model is None:
+        return {"interaction": args.interaction, "signal_model": None}
+    return {
+        "interaction": None,
+        "signal_model": args.signal_model,
+        "rate_table": None if args.rate_table is None else str(args.rate_table),
+    }

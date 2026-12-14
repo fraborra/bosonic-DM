@@ -207,6 +207,29 @@ the grid. Counts can be non-integer (Asimov data) and have shape
 limit per dataset, in counts/(kg yr); it matches the Stan limit within its Monte
 Carlo error.
 
+### Signal models: absorption plus Compton-like
+
+An ALP or a dark photon of mass `m` deposits about `m` through absorption (one
+electron, simulated as `axio-electric`) and through the Compton-like process
+`phi + e -> gamma + e` (simulated as `dark-compton`). Both give a peak at `m` in
+the same data, so their expected counts add. The efficiencies differ per group,
+so they are summed per group before the fit, not after it:
+
+    eps_phi,g(m) = eps_abs,g(m) + xi_phi(m) * eps_C,g(m),   xi_phi = R_C,phi / R_abs,phi
+
+`R_abs,phi` and `R_C,phi` are the theory rates per unit coupling, in 1/(kg d).
+With this efficiency the fitted rate `R` is the absorption rate, and the limit
+converts to the coupling as `g_phi,90 = R90 / (365.25 * R_abs,phi(m))`, with
+`g_phi = g_ae^2` (ALP) or `alpha'/alpha` (dark photon).
+
+Choose a model with `--signal-model alp` or `--signal-model dark-photon` in
+`expected_sensitivity.py`, `stan_grid_comparison.py` and
+`signal_fit_one_mass.py`; it excludes `--interaction`. The rates are read from
+`<inputs_root>/theory/<model>_rates.csv` (or `--rate-table`), a CSV with columns
+`mass_keV, rate_abs, rate_compton`; `#` lines are comments. The masses are
+limited to the range common to both efficiency tables and the rate table. The
+output YAML records `signal_model`, `rate_table` and both `efficiency_tables`.
+
 ### Checking one mass
 
 `scripts/signal_fit_one_mass.py` runs the chain above at one mass from the

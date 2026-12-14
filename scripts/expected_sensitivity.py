@@ -48,8 +48,11 @@ from bosonic_dm.fitting.signal_template import (
     build_signal_window,
 )
 from bosonic_dm.pipeline.sensitivity import (
+    add_signal_arguments,
+    check_signal_arguments,
     load_signal_inputs,
     parse_masses,
+    signal_kwargs,
     usable_masses,
 )
 from bosonic_dm.plotting.sensitivity import plot_expected_limits
@@ -63,7 +66,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     """Command-line arguments."""
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--config", type=Path, required=True, help="Analysis YAML.")
-    parser.add_argument("--interaction", default="axio-electric")
+    add_signal_arguments(parser)
     parser.add_argument(
         "--groups", nargs="+", default=None, help="Groups to use (default: all)."
     )
@@ -83,7 +86,9 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         help="Masses at which to plot toy 0, B_hat and B_hat + R90 S.",
     )
     parser.add_argument("--outdir", type=Path, required=True)
-    return parser.parse_args(argv)
+    args = parser.parse_args(argv)
+    check_signal_arguments(parser, args)
+    return args
 
 
 def plot_window_toys(
@@ -133,8 +138,8 @@ def main(argv: Sequence[str] | None = None) -> None:
     inputs = load_signal_inputs(
         config,
         groups=args.groups,
-        interaction=args.interaction,
         selection=args.selection,
+        **signal_kwargs(args),
     )
     backgrounds = inputs.backgrounds
 
@@ -182,9 +187,8 @@ def main(argv: Sequence[str] | None = None) -> None:
             **result.settings,
             "inputs": {
                 "config": str(args.config),
-                "interaction": args.interaction,
+                **inputs.provenance,
                 "selection": args.selection,
-                "efficiency_table": str(inputs.efficiency_table),
                 "background_fit_dirs": {
                     name: str(path) for name, path in inputs.fit_dirs.items()
                 },
