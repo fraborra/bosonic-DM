@@ -138,7 +138,14 @@ output: {{}}
         }
     ).write_parquet(fit_dir / "bhat.parquet")
     write_yaml(
-        {"passed_diagnostics": True, "provenance": {"group": "B"}},
+        {
+            "passed_diagnostics": True,
+            "provenance": {
+                "group": "B",
+                "peaks_keV": [],
+                "exclusion_width_keV": 5.0,
+            },
+        },
         fit_dir / "summary.yaml",
     )
     return config

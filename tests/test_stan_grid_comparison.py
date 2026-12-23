@@ -13,9 +13,20 @@ from typing import Any
 import numpy as np
 import polars as pl
 import pytest
-from signal_pipeline_outputs import OBSERVED, write_signal_pipeline_outputs
+from signal_pipeline_outputs import (
+    OBSERVED,
+    write_interaction_efficiency,
+    write_signal_pipeline_outputs,
+)
 
-from bosonic_dm.yaml_io import read_yaml
+from bosonic_dm.config import load_analysis_config
+from bosonic_dm.pipeline.background import background_fit_dir
+from bosonic_dm.pipeline.sensitivity import (
+    MaskedLines,
+    exclude_masked_masses,
+    load_masked_lines,
+)
+from bosonic_dm.yaml_io import read_yaml, write_yaml
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "stan_grid_comparison.py"
 _spec = importlib.util.spec_from_file_location("stan_grid_comparison", SCRIPT)
@@ -112,7 +123,8 @@ def test_adding_toys_later_matches_one_run(
     assert a.equals(b)
 
     # a smaller --n-toys compares only the first toys
-    _run(config_path, added, signal_model, "--compare-only")
+    with pytest.raises(SystemExit, match="need --signal-model"):
+        _run(config_path, added, signal_model, "--compare-only")
     assert pl.read_parquet(added / "stan_per_toy.parquet")["toy"].max() == 2
 
 
@@ -185,7 +197,10 @@ def test_split_jobs_then_compare_only_match_one_job(
     _run(config_path, single, signal_model)
     for index in ("0", "1"):
         _run(config_path, split, signal_model, "--n-jobs", "2", "--job-index", index)
-    _run(config_path, split, signal_model, "--compare-only")
+    # One interaction only: compared, but refused as the standard limits.
+    with pytest.raises(SystemExit, match="need --signal-model"):
+        _run(config_path, split, signal_model, "--compare-only")
+    assert not (split / "expected_limits.parquet").exists()
     a = pl.read_parquet(single / "comparison.parquet")
     b = pl.read_parquet(split / "comparison.parquet")
     assert a.equals(b)
@@ -296,3 +311,146 @@ def test_mass_presets() -> None:
     assert len(fine) == 313
     assert set(coarse) <= set(fine)
     assert np.array_equal(script.parse_mass_option("300,500"), np.array([300.0, 500.0]))
+
+
+V7_LINES = MaskedLines((238.632, 295.224, 338.32, 351.932, 911.204, 968.971), 5.0)
+
+
+def test_standard_masses_skip_the_masked_lines() -> None:
+    masses = exclude_masked_masses(script.parse_mass_option("standard"), V7_LINES)
+    assert masses.size == 421
+    assert (masses[0], masses[-1]) == (123.0, 1022.0)
+    kept = set(masses.tolist())
+    assert {289.0, 301.0, 345.0} <= kept
+    assert not {235.0, 239.0, 243.0, 291.0, 299.0, 911.0, 969.0} & kept
+    # Inclusive edges; a mass outside +-5 keV stays even if its bin is masked.
+    lines = MaskedLines((300.0,), 5.0)
+    assert lines.contains([294.9, 295.0, 305.0, 305.1]).tolist() == [
+        False,
+        True,
+        True,
+        False,
+    ]
+    assert not V7_LINES.contains([290.0])[0]
+    assert not MaskedLines((), 5.0).contains([290.0])[0]
+
+
+def test_masked_lines_must_be_recorded_and_agree(tmp_path: Path) -> None:
+    def fit_dir(name: str, provenance: dict) -> Path:
+        (tmp_path / name).mkdir()
+        write_yaml({"provenance": provenance}, tmp_path / name / "summary.yaml")
+        return tmp_path / name
+
+    a = fit_dir("a", {"peaks_keV": [351.9, 295.2], "exclusion_width_keV": 5.0})
+    b = fit_dir("b", {"peaks_keV": [295.2, 351.9], "exclusion_width_keV": 5.0})
+    c = fit_dir("c", {"peaks_keV": [295.2], "exclusion_width_keV": 5.0})
+    d = fit_dir("d", {})
+    assert load_masked_lines({"a": a, "b": b}) == MaskedLines((295.2, 351.9), 5.0)
+    with pytest.raises(ValueError, match="same gamma lines"):
+        load_masked_lines({"a": a, "c": c})
+    with pytest.raises(ValueError, match="does not record"):
+        load_masked_lines({"d": d})
+
+
+def _write_rates(config_path: Path, rate_compton: float) -> Path:
+    config = load_analysis_config(config_path)
+    write_interaction_efficiency(config, "dark-compton", 0.25)
+    path = config.paths.inputs_root / "theory" / "alp_rates.csv"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        "mass_keV,rate_abs,rate_compton\n"
+        f"100,1e19,{rate_compton}\n500,1e19,{rate_compton}\n",
+        encoding="utf-8",
+    )
+    return path
+
+
+def _mask_line(config_path: Path, peak: float) -> None:
+    path = background_fit_dir(load_analysis_config(config_path), "B") / "summary.yaml"
+    summary = read_yaml(path)
+    summary["provenance"]["peaks_keV"] = [peak]
+    write_yaml(summary, path)
+
+
+def test_masses_at_masked_lines_are_never_fitted(
+    config_path: Path, tmp_path: Path, signal_model: Any
+) -> None:
+    _mask_line(config_path, 311.0)
+    outdir = tmp_path / "out"
+    _run(config_path, outdir, signal_model)
+    names = [p.name for p in (outdir / "per_mass").iterdir()]
+    assert names == ["290keV_t0-2.parquet"]
+    record = read_yaml(outdir / "comparison.yaml")
+    assert record["complete"] is True
+    assert record["masses_requested"] == [290.0]
+    assert record["masked_lines"] == {"peaks_keV": [311.0], "half_width_keV": 5.0}
+
+
+def test_compare_only_writes_the_standard_limits(
+    config_path: Path, tmp_path: Path, signal_model: Any
+) -> None:
+    _write_rates(config_path, 2e19)
+    outdir = tmp_path / "out"
+    combined = ("--signal-model", "alp")
+    _run(config_path, outdir, signal_model, *combined, "--toys", "0:2")
+    # Fit jobs never write the standard table; an incomplete one is refused.
+    with pytest.raises(SystemExit, match="1 of 3 toys missing"):
+        _run(config_path, outdir, signal_model, *combined, "--compare-only")
+    assert not (outdir / "expected_limits.parquet").exists()
+
+    _run(config_path, outdir, signal_model, *combined)
+    assert not (outdir / "expected_limits.parquet").exists()
+    with pytest.raises(SystemExit, match="missing masses"):
+        _run(
+            config_path,
+            outdir,
+            signal_model,
+            *combined,
+            "--compare-only",
+            "--masses",
+            "290,300,310",
+        )
+    _run(config_path, outdir, signal_model, *combined, "--compare-only")
+    table = pl.read_parquet(outdir / "expected_limits.parquet")
+    assert table["mass_keV"].to_list() == [290.0, 310.0]
+    assert table["method"].unique().to_list() == ["stan"]
+    record = read_yaml(outdir / "expected_limits.yaml")
+    assert record["method"] == "stan"
+    assert record["channels_in_fit"] == "absorption + Compton-like"
+    assert record["inputs"]["signal_model"] == "alp"
+    assert record["n_toys"] == 3
+
+
+def test_other_settings_in_the_same_outdir_are_rejected(
+    config_path: Path, tmp_path: Path, signal_model: Any
+) -> None:
+    rates = _write_rates(config_path, 2e19)
+    outdir = tmp_path / "out"
+    _run(config_path, outdir, signal_model, "--signal-model", "alp")
+    with pytest.raises(SystemExit, match=r"interaction.*signal_model"):
+        _run(config_path, outdir, signal_model, "--compare-only")
+    with pytest.raises(SystemExit, match="sampler"):
+        _run(
+            config_path,
+            outdir,
+            signal_model,
+            "--signal-model",
+            "alp",
+            "--adapt-delta",
+            "0.9",
+        )
+    rates.write_text(rates.read_text().replace("2e+19", "3e+19"))
+    with pytest.raises(SystemExit, match="sha256"):
+        _run(config_path, outdir, signal_model, "--signal-model", "alp")
+
+
+def test_zero_compton_rate_stops_before_the_fits(
+    config_path: Path,
+    tmp_path: Path,
+    signal_model: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _write_rates(config_path, 0.0)
+    _no_fits(monkeypatch)
+    with pytest.raises(SystemExit, match="rate_compton is zero"):
+        _run(config_path, tmp_path / "out", signal_model, "--signal-model", "alp")

@@ -509,6 +509,122 @@ def stan_limits(
     )
 
 
+def _mass_key(mass_keV: float) -> int:
+    """Integer key of a mass (1e-6 keV), to match masses without float equality."""
+    return round(float(mass_keV) * 1e6)
+
+
+def stan_expected_limits(
+    per_toy: pl.DataFrame,
+    masses_keV: Sequence[float] | np.ndarray,
+    n_toys: int,
+    *,
+    base_seed: int,
+    n_bootstrap: int = 1000,
+) -> pl.DataFrame:
+    """Expected-limit table from the Stan fits, the standard result.
+
+    The limit columns have the names of ``ExpectedLimits.summary``. They use
+    only the toys with ``passed``; a failed fit counts as present. The table
+    is refused unless every toy was fitted at every mass.
+
+    Parameters
+    ----------
+    per_toy
+        Columns ``mass_keV``, ``toy``, ``r90`` (grid limit of the same toy),
+        ``r90_stan``, ``passed`` and ``near_masked_line``.
+    masses_keV
+        Masses the table must contain; other masses in ``per_toy`` are ignored.
+    n_toys
+        Toys ``0`` to ``n_toys - 1`` are required at every mass.
+    base_seed
+        Base seed of the bootstrap.
+    n_bootstrap
+        Bootstrap resamples for the error of the median.
+
+    Returns
+    -------
+    polars.DataFrame
+        One row per mass. Besides the band: ``n_toys``, ``n_failed``,
+        ``failed_fraction``, ``failed_above_1pct`` (over
+        ``MAX_FAILED_FRACTION``), the change of the median when the failed
+        toys are dropped, from the Stan limits (``median_shift_stan``, failed
+        fits with a finite limit) and from the grid limits of the same toys
+        (``median_shift_grid``, all failed fits), ``median_shifted`` (either
+        change exceeds ``r90_median_mcse``) and ``method = "stan"``.
+
+    Raises
+    ------
+    ValueError
+        If a mass or a toy is missing or repeated, a mass has no passed toy,
+        or a passed toy has no finite limit.
+    """
+    tables = {
+        _mass_key(table["mass_keV"][0]): table.sort("toy")
+        for table in per_toy.partition_by("mass_keV")
+    }
+    wanted = sorted(float(m) for m in masses_keV)
+    problems: list[str] = []
+    if not wanted:
+        problems.append("no mass requested")
+    missing = [m for m in wanted if _mass_key(m) not in tables]
+    if missing:
+        problems.append(f"missing masses {missing} keV")
+    expected_toys = np.arange(n_toys)
+    rows: list[dict[str, Any]] = []
+    for mass in wanted:
+        table = tables.get(_mass_key(mass))
+        if table is None:
+            continue
+        toys = table["toy"].to_numpy()
+        if not np.array_equal(toys, expected_toys):
+            n_missing = int(np.setdiff1d(expected_toys, toys).size)
+            problems.append(
+                f"{mass:g} keV: {n_missing} of {n_toys} toys missing"
+                if n_missing
+                else f"{mass:g} keV: repeated or unexpected toys"
+            )
+            continue
+        passed = table["passed"].to_numpy().astype(bool)
+        stan = table["r90_stan"].to_numpy().astype(float)
+        grid = table["r90"].to_numpy().astype(float)
+        if not passed.any():
+            problems.append(f"{mass:g} keV: no fit passed")
+            continue
+        if not np.isfinite(stan[passed]).all():
+            problems.append(f"{mass:g} keV: passed fits without a finite limit")
+            continue
+        limits = stan[passed]
+        rng = np.random.default_rng(
+            np.random.SeedSequence([base_seed, round(mass * 1000), _BOOTSTRAP_STREAM])
+        )
+        mcse = _bootstrap_median_error(limits, n_bootstrap, rng)
+        finite = np.isfinite(stan)
+        shift_stan = float(np.median(limits) - np.median(stan[finite]))
+        shift_grid = float(np.median(grid[passed]) - np.median(grid))
+        failed_fraction = float(np.mean(~passed))
+        rows.append(
+            {
+                "mass_keV": mass,
+                **{n: float(np.quantile(limits, q)) for n, q in BAND_QUANTILES.items()},
+                "r90_median_mcse": mcse,
+                "near_masked_line": bool(table["near_masked_line"][0]),
+                "n_toys": int(n_toys),
+                "n_failed": int((~passed).sum()),
+                "failed_fraction": failed_fraction,
+                "failed_above_1pct": failed_fraction > MAX_FAILED_FRACTION,
+                "median_shift_stan": shift_stan,
+                "median_shift_grid": shift_grid,
+                "median_shifted": max(abs(shift_stan), abs(shift_grid)) > mcse,
+                "method": "stan",
+            }
+        )
+    if problems:
+        msg = "Incomplete Stan limits: " + "; ".join(problems) + "."
+        raise ValueError(msg)
+    return pl.DataFrame(rows)
+
+
 _COMPARISON_SCHEMA = {
     "mass_keV": pl.Float64,
     "near_masked_line": pl.Boolean,
@@ -619,7 +735,8 @@ def agreement_checks(comparison: pl.DataFrame, per_toy: pl.DataFrame) -> dict[st
         failed-fit fraction, the largest per-mass ``|pull_mean|``, the number
         of masses whose median ratio differs from one by more than
         ``RATIO_NSIGMA`` sigma (masses without a ratio error are excluded and
-        counted in ``n_masses_without_ratio_error``), the boolean criteria and ``passed_all``.
+        counted in ``n_masses_without_ratio_error``), the smallest and largest
+        median ratio with their masses, the boolean criteria and ``passed_all``.
         All values are plain Python types.
     """
     nan = float("nan")
@@ -638,6 +755,23 @@ def agreement_checks(comparison: pl.DataFrame, per_toy: pl.DataFrame) -> dict[st
     has_error = np.isfinite(ratio_err)
     ratio_off = has_error & (np.abs(ratio - 1.0) > RATIO_NSIGMA * ratio_err)
 
+    finite_ratio = np.flatnonzero(np.isfinite(ratio))
+    ratio_range = dict.fromkeys(
+        (
+            "median_ratio_min",
+            "median_ratio_min_mass_keV",
+            "median_ratio_max",
+            "median_ratio_max_mass_keV",
+        ),
+        nan,
+    )
+    if finite_ratio.size:
+        ratio_masses = valid["mass_keV"].to_numpy()
+        for name, pick in (("min", np.argmin), ("max", np.argmax)):
+            index = finite_ratio[pick(ratio[finite_ratio])]
+            ratio_range[f"median_ratio_{name}"] = float(ratio[index])
+            ratio_range[f"median_ratio_{name}_mass_keV"] = float(ratio_masses[index])
+
     pooled_sd = float(z.std(ddof=1)) if z.size > 1 else nan
     low, high = POOLED_PULL_SD_RANGE
     outlier_fraction = (
@@ -654,6 +788,7 @@ def agreement_checks(comparison: pl.DataFrame, per_toy: pl.DataFrame) -> dict[st
         "pooled_pull_mean": float(z.mean()) if z.size else nan,
         "pooled_pull_sd": pooled_sd,
         "pooled_frac_pull_above_max": outlier_fraction,
+        **ratio_range,
         "ratio_nsigma": float(RATIO_NSIGMA),
         "n_masses_without_ratio_error": int(np.sum(~has_error)),
         "failed_fraction": float(failed_fraction),

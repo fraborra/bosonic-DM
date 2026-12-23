@@ -22,6 +22,7 @@ from bosonic_dm.fitting.sensitivity import (
     draw_background_toys,
     expected_limits,
     stack_backgrounds,
+    stan_expected_limits,
     stan_limits,
     window_slice,
 )
@@ -418,6 +419,9 @@ def test_agreement_checks_known_table() -> None:
     assert checks["pooled_frac_pull_above_max"] == pytest.approx(0.0)
     assert checks["failed_fraction"] == pytest.approx(3 / 7)
     assert checks["max_abs_pull_mean"] == pytest.approx(2.0)
+    for name in ("min", "max"):
+        assert checks[f"median_ratio_{name}"] == pytest.approx(1.1)
+        assert checks[f"median_ratio_{name}_mass_keV"] == 100.0
     row = comparison.row(0, named=True)
     off = abs(row["median_ratio"] - 1) > 3 * row["median_ratio_err"]
     assert checks["n_masses_ratio_off"] == int(off)
@@ -522,3 +526,111 @@ def test_agreement_checks_skip_mass_without_ratio_error() -> None:
     assert checks["n_masses_ratio_off"] == 0
     assert checks["criterion_median_ratio_within_nsigma"] is True
     assert checks["ratio_nsigma"] == 3.0
+
+
+# --- standard limits from Stan ----------------------------------------------
+
+
+def _stan_toys(n_toys: int = 200, n_failed: int = 0) -> pl.DataFrame:
+    """Two masses; the last ``n_failed`` toys of 301 keV fail with a huge limit."""
+    rng = np.random.default_rng(5)
+    tables = []
+    for mass, failed in ((301.0, n_failed), (303.0, 0)):
+        grid = rng.gamma(20.0, 0.5, n_toys)
+        passed = np.arange(n_toys) < n_toys - failed
+        tables.append(
+            pl.DataFrame(
+                {
+                    "mass_keV": np.full(n_toys, mass),
+                    "toy": np.arange(n_toys),
+                    "r90": grid,
+                    "r90_stan": np.where(passed, grid * 1.01, 1e6),
+                    "passed": passed,
+                    "near_masked_line": np.full(n_toys, mass == 303.0),
+                }
+            )
+        )
+    return pl.concat(tables)
+
+
+def test_stan_expected_limits_match_numpy_and_the_grid_columns() -> None:
+    toys = _stan_toys()
+    # Row order must not matter.
+    table = stan_expected_limits(
+        toys.sample(fraction=1.0, shuffle=True, seed=1), [303, 301], 200, base_seed=3
+    )
+    assert table["mass_keV"].to_list() == [301.0, 303.0]
+    assert table["method"].to_list() == ["stan", "stan"]
+    assert table["near_masked_line"].to_list() == [False, True]
+    limits = toys.filter(pl.col("mass_keV") == 301.0)["r90_stan"].to_numpy()
+    for name, q in (
+        ("r90_q025", 0.025),
+        ("r90_q16", 0.16),
+        ("r90_median", 0.5),
+        ("r90_q84", 0.84),
+        ("r90_q975", 0.975),
+    ):
+        assert table[name][0] == pytest.approx(np.quantile(limits, q))
+    # Error of a median: about 1.25 sigma / sqrt(n).
+    expected = 1.253 * limits.std() / np.sqrt(limits.size)
+    assert table["r90_median_mcse"][0] == pytest.approx(expected, rel=0.4)
+    assert table["failed_fraction"].to_list() == [0.0, 0.0]
+    assert table["median_shifted"].to_list() == [False, False]
+    # The limit columns are those of the grid table, except the Asimov limit.
+    grid = expected_limits([450.0], BACKGROUNDS, n_toys=3, **WINDOW_OPTIONS).summary
+    stan_names = {c for c in table.columns if c.startswith("r90_")}
+    assert stan_names == {c for c in grid.columns if c.startswith("r90_")} - {
+        "r90_asimov"
+    }
+
+
+def test_stan_expected_limits_use_only_passed_toys() -> None:
+    toys = _stan_toys(n_failed=2)
+    table = stan_expected_limits(toys, [301.0, 303.0], 200, base_seed=3)
+    good = toys.filter((pl.col("mass_keV") == 301.0) & pl.col("passed"))
+    assert table["r90_q975"][0] == pytest.approx(
+        np.quantile(good["r90_stan"].to_numpy(), 0.975)
+    )
+    assert table["n_failed"].to_list() == [2, 0]
+    # Exactly 1% is not above 1%.
+    assert table["failed_above_1pct"].to_list() == [False, False]
+    three = stan_expected_limits(_stan_toys(n_failed=3), [301], 200, base_seed=3)
+    assert three["failed_above_1pct"].to_list() == [True]
+
+
+def test_stan_expected_limits_flag_a_shifted_median() -> None:
+    # The fits of the 40% highest limits fail and have no Stan limit: only the
+    # grid limits of the same toys show the shift.
+    toys = _stan_toys().with_columns(
+        (pl.col("r90") < pl.col("r90").quantile(0.6)).alias("passed")
+    )
+    toys = toys.with_columns(
+        pl.when(pl.col("passed"))
+        .then(pl.col("r90_stan"))
+        .otherwise(float("nan"))
+        .alias("r90_stan")
+    )
+    table = stan_expected_limits(toys, [301.0], 200, base_seed=3)
+    assert table["median_shift_stan"][0] == 0.0
+    assert table["median_shift_grid"][0] < 0
+    assert table["median_shifted"][0] is True
+
+
+def test_stan_expected_limits_reject_incomplete_fits() -> None:
+    toys = _stan_toys()
+
+    def build(table: pl.DataFrame, masses: list[float], n_toys: int = 200) -> None:
+        stan_expected_limits(table, masses, n_toys, base_seed=3)
+
+    with pytest.raises(ValueError, match=r"missing masses \[305.0\]"):
+        build(toys, [301.0, 305.0])
+    with pytest.raises(ValueError, match="301 keV: 1 of 200 toys missing"):
+        build(toys.filter(pl.col("toy") != 7), [301.0])
+    with pytest.raises(ValueError, match="50 of 250 toys missing"):
+        build(toys, [301.0], 250)
+    with pytest.raises(ValueError, match="repeated"):
+        build(pl.concat([toys, toys.head(1)]), [301.0])
+    with pytest.raises(ValueError, match="no fit passed"):
+        build(toys.with_columns(pl.lit(False).alias("passed")), [301.0])
+    with pytest.raises(ValueError, match="finite"):
+        build(toys.with_columns(pl.lit(float("nan")).alias("r90_stan")), [301.0])

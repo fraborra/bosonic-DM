@@ -21,6 +21,7 @@ from bosonic_dm.fitting.signal_models import (
     coupling_summary,
     load_rate_table,
 )
+from bosonic_dm.fitting.stan_utils import sha256_file
 from bosonic_dm.physics.rates import (
     GERDA_COMPTON_PREFACTORS,
     GERDA_PREFACTORS,
@@ -329,3 +330,83 @@ def test_script_accepts_zero_compton_rate_for_absorption_only(tmp_path: Path) ->
     )
     record = read_yaml(limits / "coupling_limits_alp.yaml")
     assert record["channels_in_fit"] == "absorption only"
+
+
+def _stan_and_grid_dirs(
+    tmp_path: Path, model: str, grid_seed: int = 1
+) -> tuple[Path, Path, Path]:
+    """Stan limits at 100, 200, 300 keV, grid limits 2% higher, rate table."""
+    rates = _write_rates(tmp_path / "rates.csv", 1e20)
+    common = {
+        "credibility": 0.9,
+        "n_toys": 10,
+        "half_width_keV": 12.5,
+        "exposure_key": "expo",
+        "groups": {"B": {"files_sha256": {"bhat.parquet": "abc"}}},
+        "inputs": {
+            "config": None,
+            "signal_model": model,
+            "rate_table": str(rates),
+        },
+    }
+    stan, grid = tmp_path / "stan", tmp_path / "grid"
+    for directory in (stan, grid):
+        directory.mkdir()
+    summary = _summary()
+    summary.drop("r90_asimov").with_columns(
+        pl.lit("stan").alias("method"), pl.lit(0.02).alias("failed_fraction")
+    ).write_parquet(stan / "expected_limits.parquet")
+    write_yaml(
+        {
+            **common,
+            "method": "stan",
+            "base_seed": 1,
+            "masked_lines": {"peaks_keV": [150.0], "half_width_keV": 5.0},
+            "fit_settings": {"sha256": {"rate_table": sha256_file(rates)}},
+        },
+        stan / "expected_limits.yaml",
+    )
+    summary.with_columns(pl.col("r90_median") * 1.02).write_parquet(
+        grid / "expected_limits.parquet"
+    )
+    write_yaml({**common, "base_seed": grid_seed}, grid / "expected_limits.yaml")
+    return stan, grid, rates
+
+
+@pytest.mark.parametrize("model", ["alp", "dark-photon"])
+def test_script_converts_stan_limits(tmp_path: Path, model: str) -> None:
+    stan, grid, rates = _stan_and_grid_dirs(tmp_path, model)
+    script.main(["--limits-dir", str(stan), "--grid-limits-dir", str(grid)])
+    result = pl.read_parquet(stan / f"coupling_limits_{model}.parquet")
+    expected = np.sqrt(
+        result["r90_median"].to_numpy()
+        / (365.25 * np.array([1e19, 2.5e19, 4e19]))  # rate_abs, interpolated
+    )
+    np.testing.assert_allclose(result["g90_median"].to_numpy(), expected)
+    # Only limits are converted, not the failed-fit columns.
+    assert {c for c in result.columns if c.startswith("g90_")} == {
+        f"g90_{n}" for n in ("q025", "q16", "median", "q84", "q975", "median_mcse")
+    }
+    record = read_yaml(stan / f"coupling_limits_{model}.yaml")
+    assert record["method"] == "stan"
+    assert record["channels_in_fit"] == "absorption + Compton-like"
+    assert (stan / f"coupling_limits_{model}.png").is_file()
+
+    rates.write_text(rates.read_text().replace("1e+20", "2e+20"))
+    with pytest.raises(SystemExit, match="changed after the fits"):
+        script.main(["--limits-dir", str(stan)])
+
+
+def test_script_rejects_mismatched_grid_and_method(tmp_path: Path) -> None:
+    stan, grid, _ = _stan_and_grid_dirs(tmp_path, "alp", grid_seed=2)
+    with pytest.raises(SystemExit, match="base_seed"):
+        script.main(["--limits-dir", str(stan), "--grid-limits-dir", str(grid)])
+    with pytest.raises(SystemExit, match="needs Stan limits"):
+        script.main(["--limits-dir", str(grid), "--grid-limits-dir", str(grid)])
+    with pytest.raises(SystemExit, match="does not contain grid"):
+        script.main(["--limits-dir", str(stan), "--grid-limits-dir", str(stan)])
+    record = read_yaml(stan / "expected_limits.yaml")
+    record["method"] = "grid"
+    write_yaml(record, stan / "expected_limits.yaml")
+    with pytest.raises(SystemExit, match="its YAML says"):
+        script.main(["--limits-dir", str(stan)])

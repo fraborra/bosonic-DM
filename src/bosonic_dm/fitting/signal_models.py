@@ -148,6 +148,23 @@ def load_rate_table(path: str | Path) -> RateTable:
     )
 
 
+def require_compton_rate(path: str | Path) -> None:
+    """Refuse a rate table that makes a combined signal absorption only.
+
+    Raises
+    ------
+    ValueError
+        If ``rate_compton`` is zero at every mass of the table.
+    """
+    if not np.any(load_rate_table(path).rate_compton > 0):
+        msg = (
+            f"rate_compton is zero in {path}, so limits computed with "
+            "--signal-model and this table are absorption only. Write the table "
+            "again and rerun the fits."
+        )
+        raise ValueError(msg)
+
+
 DAYS_PER_YEAR = 365.25
 
 # Columns of ``ExpectedLimits.summary`` that are rate limits.

@@ -4,19 +4,23 @@
 # Compile the model once before submitting (the jobs would otherwise race):
 #   PYTHONPATH=src pixi run python3 -c "from cmdstanpy import CmdStanModel; from bosonic_dm.fitting.signal_fit import SIGNAL_STAN_FILE; CmdStanModel(stan_file=str(SIGNAL_STAN_FILE))"
 #
-# Array (the masses are split across the tasks):
-#   sbatch --array=0-3 scripts/submit_stan_comparison.sh \
-#     --config configs/nersc.yaml \
-#     --grid-per-toy data/v5/sensitivity/full/limits_per_toy.parquet \
-#     --outdir data/v5/sensitivity/stan_check
+# Standard limits (absorption + dark Compton; same for dark-photon), as an array
+# that splits the masses across the tasks. Saved toys are skipped, so a stopped
+# array is resumed with the same command:
+#   sbatch --array=0-39 --time=12:00:00 scripts/submit_stan_comparison.sh \
+#     --config configs/nersc_scratch.yaml --signal-model alp \
+#     --masses standard --n-toys 1000 --adapt-delta 0.99 \
+#     --grid-per-toy data/v7/sensitivity/alp/limits_per_toy.parquet \
+#     --outdir data/v7/sensitivity/stan_alp
 #
-# Optional final comparison of everything written (after all tasks end):
-#   sbatch scripts/submit_stan_comparison.sh --config configs/nersc.yaml \
-#     --outdir data/v5/sensitivity/stan_check --compare-only
+# Then, after all tasks end, the comparison and expected_limits.parquet
+# (refused if a mass or a toy is missing):
+#   sbatch --time=00:30:00 scripts/submit_stan_comparison.sh --compare-only \
+#     --config configs/nersc_scratch.yaml --signal-model alp \
+#     --masses standard --n-toys 1000 --adapt-delta 0.99 \
+#     --outdir data/v7/sensitivity/stan_alp
 #
-# More toys in the same outdir, keeping the saved ones: add
-# --n-toys 1000 --toys 200:1000 to the array command (and --n-toys 1000 to
-# --compare-only).
+# Do not update the code while tasks are queued or running.
 #
 # Every Stan fit writes and deletes CmdStan CSVs under paths.temporary_root of
 # the config: point it at $SCRATCH, not at the home directory, which slowed the

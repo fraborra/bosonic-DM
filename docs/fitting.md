@@ -277,6 +277,37 @@ PYTHONPATH=src pixi run python3 scripts/coupling_limits.py \
     --limits-dir <expected_sensitivity outdir> --model alp --write-rate-table
 ```
 
+### Standard expected limits (Stan)
+
+The standard expected limits come from the Stan fits of
+`scripts/stan_grid_comparison.py`; the grid posterior of
+`expected_sensitivity.py`, on the same toys, is the comparison.
+
+- Signal: absorption plus dark Compton in one fit (`--signal-model`). The run
+  stops before the first fit if the rate table has `rate_compton = 0`.
+- Masses: `--masses standard`, 123-1021 keV every 2 keV plus 1022 keV. Masses
+  within the mask half-width of a gamma line masked in the background fit (read
+  from the fit's `summary.yaml`) are not fitted. The test is on the distance
+  from the line, so a mass that only touches a masked bin is kept.
+- `fit_settings.yaml` in the output directory records the sampler settings and
+  the input hashes; a run with others in the same directory is refused.
+- `--compare-only` writes `expected_limits.parquet` (`r90_median`, `r90_q025`,
+  `r90_q16`, `r90_q84`, `r90_q975`, `r90_median_mcse`, `method = "stan"`) and
+  its YAML, or refuses if a mass or a toy is missing.
+- Only toys with `passed` enter the quantiles. The table has the failed fraction
+  per mass, `failed_above_1pct`, and `median_shifted`, true if dropping the
+  failed toys moves the median (Stan limits, or grid limits of the same toys) by
+  more than `r90_median_mcse`.
+
+```bash
+PYTHONPATH=src pixi run python3 scripts/coupling_limits.py \
+    --limits-dir data/v7/sensitivity/stan_alp \
+    --grid-limits-dir data/v7/sensitivity/alp
+```
+
+The plot has the Stan median and bands and the grid median, with grey spans at
+the masked lines, where the curves stop.
+
 ### Checking one mass
 
 `scripts/signal_fit_one_mass.py` runs the chain above at one mass from the

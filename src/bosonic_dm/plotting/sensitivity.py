@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from pathlib import Path
 
 import matplotlib.pyplot as plt
@@ -212,6 +213,128 @@ def plot_expected_coupling(
             transform=ax.transAxes,
             ha="right",
             va="bottom",
+            fontsize=8,
+            color="0.3",
+        )
+    if output_path is not None:
+        fig.savefig(output_path, dpi=150)
+    return fig
+
+
+def _break_at_lines(
+    mass: np.ndarray,
+    columns: Sequence[np.ndarray],
+    peaks_keV: Sequence[float],
+    half_width_keV: float,
+) -> tuple[np.ndarray, list[np.ndarray]]:
+    """Drop the masses at the lines and put a NaN at each line centre.
+
+    The NaN breaks every curve and band there, whatever the mass step.
+    """
+    peaks = np.asarray(peaks_keV, dtype=float)
+    keep = np.ones(mass.shape, dtype=bool)
+    for peak in peaks:
+        keep &= np.abs(mass - peak) > half_width_keV
+    x = np.concatenate([mass[keep], peaks])
+    order = np.argsort(x)
+    gap = np.full(peaks.shape, np.nan)
+    return x[order], [np.concatenate([c[keep], gap])[order] for c in columns]
+
+
+def plot_stan_coupling(
+    summary: pl.DataFrame,
+    model: str,
+    *,
+    peaks_keV: Sequence[float],
+    half_width_keV: float,
+    grid: pl.DataFrame | None = None,
+    note: str | None = None,
+    title: str | None = None,
+    output_path: str | Path | None = None,
+) -> Figure:
+    """Standard coupling limit: Stan median and bands, grid median on top.
+
+    Curves and bands stop at each masked gamma line, which is a grey span; a
+    computed mass between two lines with no neighbour is a point with bars.
+
+    Parameters
+    ----------
+    summary
+        Stan limits with the ``g90_*`` columns of
+        ``signal_models.coupling_summary``.
+    model
+        ``"alp"`` or ``"dark-photon"``; picks the y label.
+    peaks_keV, half_width_keV
+        Masked gamma lines and the half-width of the mask.
+    grid
+        Optional grid limits with ``mass_keV`` and ``g90_median``.
+    note
+        Text written below the axes, on the right.
+    title
+        Axes title.
+    output_path
+        Optional file to save the figure to.
+    """
+    if model not in COUPLING_LABELS:
+        msg = f"Unknown model {model!r}; choose one of {sorted(COUPLING_LABELS)}."
+        raise ValueError(msg)
+    names = ["median", "q16", "q84", "q025", "q975"]
+    table = summary.sort("mass_keV")
+    mass, (median, q16, q84, q025, q975) = _break_at_lines(
+        table["mass_keV"].to_numpy(),
+        [table[f"g90_{name}"].to_numpy() for name in names],
+        peaks_keV,
+        half_width_keV,
+    )
+    fig, ax = plt.subplots(figsize=(9, 5))
+    shown = [p for p in peaks_keV if mass.min() <= p <= mass.max()]
+    for index, peak in enumerate(shown):
+        ax.axvspan(
+            peak - half_width_keV,
+            peak + half_width_keV,
+            color=MASKED_COLOR,
+            lw=0,
+            zorder=0,
+            label="masked gamma line" if index == 0 else None,
+        )
+    plot_brazil(
+        mass,
+        median,
+        q16,
+        q84,
+        q025,
+        q975,
+        ax=ax,
+        ylabel=COUPLING_LABELS[model],
+        title=title,
+    )
+    for first, last in true_runs(np.isfinite(median)):
+        if first == last:
+            x = mass[first]
+            ax.vlines(x, q025[first], q975[first], color=BAND_95_COLOR, lw=2.5)
+            ax.vlines(x, q16[first], q84[first], color=BAND_68_COLOR, lw=2.5)
+            ax.plot(x, median[first], "k_", ms=5)
+    if grid is not None:
+        other = grid.sort("mass_keV")
+        grid_mass, (grid_median,) = _break_at_lines(
+            other["mass_keV"].to_numpy(),
+            [other["g90_median"].to_numpy()],
+            peaks_keV,
+            half_width_keV,
+        )
+        ax.plot(grid_mass, grid_median, "-", color="C0", lw=0.8, label="median, grid")
+    handles, labels = ax.get_legend_handles_labels()
+    labels = ["median, Stan" if name == "median" else name for name in labels]
+    # Opaque frame: the grey patch would vanish on a masked span.
+    ax.legend(handles, labels, loc="best", framealpha=1.0)
+    if note:
+        ax.text(
+            1.0,
+            -0.11,
+            note,
+            transform=ax.transAxes,
+            ha="right",
+            va="center",
             fontsize=8,
             color="0.3",
         )

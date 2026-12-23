@@ -36,6 +36,7 @@ from bosonic_dm.fitting.signal_template import (
     load_background_prediction,
 )
 from bosonic_dm.pipeline.background import background_fit_dir, load_background_groups
+from bosonic_dm.yaml_io import read_yaml
 
 logger = logging.getLogger(__name__)
 
@@ -252,6 +253,65 @@ def usable_masses(
             high,
         )
     return masses[keep]
+
+
+@dataclass(frozen=True)
+class MaskedLines:
+    """Gamma lines masked in the background fit and the mask half-width."""
+
+    peaks_keV: tuple[float, ...]
+    half_width_keV: float
+
+    def contains(self, masses_keV: Sequence[float] | np.ndarray) -> np.ndarray:
+        """Whether each mass is within the half-width of a line (inclusive)."""
+        masses = np.asarray(masses_keV, dtype=float)
+        if not self.peaks_keV:
+            return np.zeros(masses.shape, dtype=bool)
+        distance = np.abs(masses[..., None] - np.asarray(self.peaks_keV))
+        return (distance <= self.half_width_keV).any(axis=-1)
+
+
+def load_masked_lines(fit_dirs: Mapping[str, Path]) -> MaskedLines:
+    """Read the masked lines recorded by the background fits.
+
+    Parameters
+    ----------
+    fit_dirs
+        Background-fit directory of every group, containing ``summary.yaml``.
+
+    Raises
+    ------
+    ValueError
+        If a fit does not record its lines, or the groups differ.
+    """
+    found: dict[str, MaskedLines] = {}
+    for name, directory in fit_dirs.items():
+        path = Path(directory) / "summary.yaml"
+        provenance = read_yaml(path).get("provenance") or {}
+        if "peaks_keV" not in provenance or "exclusion_width_keV" not in provenance:
+            msg = f"{path} does not record the masked gamma lines."
+            raise ValueError(msg)
+        found[name] = MaskedLines(
+            peaks_keV=tuple(sorted(float(p) for p in provenance["peaks_keV"])),
+            half_width_keV=float(provenance["exclusion_width_keV"]),
+        )
+    if len(set(found.values())) != 1:
+        msg = f"The background fits do not mask the same gamma lines: {found}."
+        raise ValueError(msg)
+    return next(iter(found.values()))
+
+
+def exclude_masked_masses(masses: np.ndarray, lines: MaskedLines) -> np.ndarray:
+    """Drop the masses within the mask half-width of a masked gamma line."""
+    masked = lines.contains(masses)
+    if masked.any():
+        logger.info(
+            "Excluded %d masses within %g keV of the masked lines %s keV.",
+            int(masked.sum()),
+            lines.half_width_keV,
+            list(lines.peaks_keV),
+        )
+    return masses[~masked]
 
 
 def add_signal_arguments(parser: argparse.ArgumentParser) -> None:

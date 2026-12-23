@@ -23,6 +23,15 @@ Example::
     PYTHONPATH=src pixi run python3 scripts/coupling_limits.py \
         --limits-dir data/v5/sensitivity/smoke --model alp --write-rate-table
 
+The standard limits are the Stan ones, written by
+``scripts/stan_grid_comparison.py --compare-only``; ``--limits-dir`` accepts
+that directory too. The plot then shows the Stan median and bands, broken at
+the masked gamma lines, and the median of ``--grid-limits-dir``::
+
+    PYTHONPATH=src pixi run python3 scripts/coupling_limits.py \
+        --limits-dir data/v7/sensitivity/stan_alp \
+        --grid-limits-dir data/v7/sensitivity/alp
+
 Outputs in ``--outdir`` (default ``--limits-dir``):
 ``coupling_limits_<model>.parquet``, ``coupling_limits_<model>.yaml`` and
 ``coupling_limits_<model>.png``.
@@ -33,8 +42,9 @@ from __future__ import annotations
 import argparse
 import logging
 import math
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
+from typing import Any
 
 import matplotlib as mpl
 
@@ -50,7 +60,9 @@ from bosonic_dm.fitting.signal_models import (
     coupling_summary,
     load_rate_table,
     rate_table_path,
+    require_compton_rate,
 )
+from bosonic_dm.fitting.stan_utils import sha256_file
 from bosonic_dm.physics.rates import (
     A_GE_ENRICHED,
     RHO_DM_GEV_CM3,
@@ -58,7 +70,10 @@ from bosonic_dm.physics.rates import (
     load_sigma_pe,
     write_rate_table,
 )
-from bosonic_dm.plotting.sensitivity import plot_expected_coupling
+from bosonic_dm.plotting.sensitivity import (
+    plot_expected_coupling,
+    plot_stan_coupling,
+)
 from bosonic_dm.yaml_io import read_yaml, write_yaml
 
 logger = logging.getLogger("coupling_limits")
@@ -71,7 +86,14 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         "--limits-dir",
         type=Path,
         required=True,
-        help="Output directory of expected_sensitivity.py.",
+        help="Output directory of expected_sensitivity.py or of "
+        "stan_grid_comparison.py --compare-only.",
+    )
+    parser.add_argument(
+        "--grid-limits-dir",
+        type=Path,
+        default=None,
+        help="Grid limits drawn for comparison with Stan limits.",
     )
     parser.add_argument(
         "--model",
@@ -130,21 +152,58 @@ def table_header(path: Path) -> list[str]:
     return lines
 
 
-def require_compton_rate(path: Path) -> None:
-    """Refuse a rate table that makes a combined limit absorption only.
+def limits_method(summary: pl.DataFrame, record: Mapping[str, Any]) -> str:
+    """``"stan"`` or ``"grid"``; tables without a method are grid ones.
 
     Raises
     ------
     SystemExit
-        If ``rate_compton`` is zero at every mass of the table.
+        If the table and its YAML record name different methods.
     """
-    if not np.any(load_rate_table(path).rate_compton > 0):
-        msg = (
-            f"rate_compton is zero in {path}, so limits computed with "
-            "--signal-model and this table are absorption only. Write the table "
-            "again and rerun expected_sensitivity.py."
-        )
+    in_table = (
+        summary["method"].unique().to_list()
+        if "method" in summary.columns
+        else ["grid"]
+    )
+    recorded = record.get("method", "grid")
+    if in_table != [recorded]:
+        msg = f"expected_limits.parquet says {in_table}, its YAML says {recorded!r}."
         raise SystemExit(msg)
+    return recorded
+
+
+def load_grid_limits(directory: Path, record: Mapping[str, Any]) -> pl.DataFrame:
+    """Grid limits to compare with the Stan ones of ``record``.
+
+    Raises
+    ------
+    SystemExit
+        If ``directory`` holds no grid limits, or they come from other
+        settings, another signal model or another background.
+    """
+    other = read_yaml(directory / "expected_limits.yaml")
+    table = pl.read_parquet(directory / "expected_limits.parquet")
+    if limits_method(table, other) != "grid":
+        msg = f"{directory} does not contain grid limits."
+        raise SystemExit(msg)
+
+    def settings(source: Mapping[str, Any]) -> dict[str, object]:
+        keys = ("credibility", "n_toys", "base_seed", "half_width_keV", "exposure_key")
+        return {
+            **{key: source.get(key) for key in keys},
+            "signal_model": source.get("inputs", {}).get("signal_model"),
+            "background files": {
+                name: group.get("files_sha256")
+                for name, group in (source.get("groups") or {}).items()
+            },
+        }
+
+    ours, theirs = settings(record), settings(other)
+    different = [key for key in ours if ours[key] != theirs[key]]
+    if different:
+        msg = f"The grid limits in {directory} differ from the Stan ones: {different}."
+        raise SystemExit(msg)
+    return table
 
 
 def main(argv: Sequence[str] | None = None) -> None:
@@ -162,6 +221,13 @@ def main(argv: Sequence[str] | None = None) -> None:
         )
         raise SystemExit(msg)
     summary = pl.read_parquet(args.limits_dir / "expected_limits.parquet")
+    method = limits_method(summary, record)
+    grid = None
+    if args.grid_limits_dir is not None:
+        if method != "stan":
+            msg = "--grid-limits-dir needs Stan limits in --limits-dir."
+            raise SystemExit(msg)
+        grid = load_grid_limits(args.grid_limits_dir, record)
 
     config_path = args.config or (
         Path(inputs["config"]) if inputs.get("config") else None
@@ -187,9 +253,21 @@ def main(argv: Sequence[str] | None = None) -> None:
 
     if recorded_model is not None:
         # The recorded table gave the xi of the fit; rate_path only converts.
-        require_compton_rate(rate_path)
-        if recorded_table and Path(recorded_table).is_file():
-            require_compton_rate(Path(recorded_table))
+        fit_table = Path(recorded_table) if recorded_table else None
+        try:
+            require_compton_rate(rate_path)
+            if fit_table is not None and fit_table.is_file():
+                require_compton_rate(fit_table)
+        except ValueError as err:
+            raise SystemExit(str(err)) from err
+        fit_hash = record.get("fit_settings", {}).get("sha256", {}).get("rate_table")
+        if (
+            fit_hash is not None
+            and rate_path == fit_table
+            and sha256_file(rate_path) != fit_hash
+        ):
+            msg = f"{rate_path} changed after the fits, which used its xi."
+            raise SystemExit(msg)
 
     if args.write_rate_table:
         sigma_pe = load_sigma_pe(args.sigma_pe or default_path("sigma-pe"))
@@ -227,11 +305,15 @@ def main(argv: Sequence[str] | None = None) -> None:
     write_yaml(
         {
             "model": model,
+            "method": method,
             "conversion": "g = sqrt(R90 / (365.25 * R_abs(m)))",
             "channels_in_fit": channels,
             "rate_table": str(rate_path),
             "rate_table_header": header,
             "limits_dir": str(args.limits_dir),
+            "grid_limits_dir": (
+                None if args.grid_limits_dir is None else str(args.grid_limits_dir)
+            ),
             "credibility": record.get("credibility"),
             "files": {name: path.name for name, path in paths.items()},
         },
@@ -239,13 +321,27 @@ def main(argv: Sequence[str] | None = None) -> None:
     )
     credibility = record.get("credibility", 0.9)
     n_toys = record.get("n_toys")
-    fig = plot_expected_coupling(
-        result,
-        model,
-        note=f"{channels}; rates: {rate_path.name}",
-        title=f"Expected {credibility:.0%} upper limit, {n_toys} toys",
-        output_path=paths["plot"],
-    )
+    note = f"{channels}; rates: {rate_path.name}"
+    if method == "stan":
+        lines = record["masked_lines"]
+        fig = plot_stan_coupling(
+            result,
+            model,
+            peaks_keV=lines["peaks_keV"],
+            half_width_keV=lines["half_width_keV"],
+            grid=None if grid is None else coupling_summary(grid, table),
+            note=note,
+            title=f"Expected {credibility:.0%} upper limit, Stan, {n_toys} toys",
+            output_path=paths["plot"],
+        )
+    else:
+        fig = plot_expected_coupling(
+            result,
+            model,
+            note=note,
+            title=f"Expected {credibility:.0%} upper limit, {n_toys} toys",
+            output_path=paths["plot"],
+        )
     plt.close(fig)
     logger.info("Outputs in %s.", outdir)
 
