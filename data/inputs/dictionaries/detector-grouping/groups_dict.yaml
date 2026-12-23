@@ -24,7 +24,9 @@ ICPC group2:
   V07647A: all
   V07647B: all
   V00074A: all
-  V04549A: all
+  V04549A:
+    ~p06: all
+    ~p07: all
   V07298B: all
   V01386A: all
   V01403A: all
@@ -110,7 +112,7 @@ PPC:
   P00748A: all
   P00698B: all
 COAX:
-  C000RG1: all
+  # C000RG1: all
   C000RG2: all
   C00ANG3: all
   C00ANG5: all
