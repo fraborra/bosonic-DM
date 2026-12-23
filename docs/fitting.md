@@ -237,19 +237,34 @@ step).
 
 ### Rate table and coupling limits
 
-`bosonic_dm.physics.rates` computes the absorption rate per unit `g_phi`
+`bosonic_dm.physics.rates` computes both rates per unit `g_phi`. Absorption
 (Pospelov et al., PRD 78, 115012):
 
     R_abs = K / A * g_ae^2  * (m/keV) * (sigma_pe/b)    (ALP)
     R_abs = K / A * kappa^2 * (keV/m) * (sigma_pe/b)    (dark photon)
 
 `K` comes from the constants: `1.467e19` and `4.68e23` per kg d for
-`rho_DM = 0.3 GeV/cm^3` (as PandaX-4T); GERDA uses the rounded `1.2e19` and
-`4e23`, so its g limit is ~10% (ALP) / ~8% (DP) weaker for the same rate.
-Defaults: `rho_DM = 0.3 GeV/cm^3`, `A = 76`, `sigma_pe` of Ge from NIST XCOM in
+`rho_DM = 0.3 GeV/cm^3`, as PandaX-4T and GERDA 2024 (EPJC 84, 940). GERDA 2020
+(PRL 125, 011801) uses the rounded `1.2e19` and `4e23`, so its g limit is ~10%
+(ALP) / ~8% (DP) weaker for the same rate. Defaults: `rho_DM = 0.3 GeV/cm^3`,
+`A = 76`, `sigma_pe` of Ge from NIST XCOM in
 `<inputs_root>/theory/ge_sigma_pe_xcom.csv` (columns `energy_keV, sigma_pe_b`,
-log-log interpolation). `rate_compton` is written as 0 until the Compton-like
-rate is implemented, so such a table gives absorption only.
+log-log interpolation).
+
+Dark Compton scattering (GERDA, EPJC 84, 940, Eqs. 7-10), with `N_e = 32`:
+
+    R_C = K_C * f(m) * (N_e / A) * g_phi * (keV/m)
+
+    f_ALP(m) = m^2 (m + 2 m_e)^2 / (m + m_e)^4
+    f_DP(m)  = (m + 2 m_e) (m^2 + 2 m_e m + 2 m_e^2) / (m + m_e)^3
+
+`K_C` also comes from the constants: `1.273e24` (ALP) and `7.783e22` (dark
+photon) per kg d; GERDA quotes `1.27e24` and `7.79e22`. `A` and `rho_DM` cancel
+in `xi`, which is 1.5 / 1.1 (ALP / DP) at 150 keV and 14 / 24 at 500 keV.
+
+Tables written before 2026-12-23 have `rate_compton = 0`, i.e. `xi = 0`: write
+them again and rerun any `--signal-model` scan that used them.
+`coupling_limits.py` refuses combined limits whose table has `rate_compton = 0`.
 
 `scripts/coupling_limits.py` converts the output of `expected_sensitivity.py` to
 `g = sqrt(R90 / (365.25 * R_abs(m)))` per quantile (the map is monotonic) and

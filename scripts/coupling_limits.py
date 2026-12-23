@@ -10,7 +10,9 @@ Reads ``expected_limits.parquet`` and ``expected_limits.yaml`` written by
 
 If the limits came from ``--signal-model``, the model and rate table recorded
 there are used, so the conversion matches the ``xi`` of the fit. Otherwise the
-limit is absorption only and ``--model`` picks the conversion.
+limit is absorption only and ``--model`` picks the conversion. Limits from
+``--signal-model`` are refused if ``rate_compton`` is zero in their rate table:
+they are absorption only (``xi = 0``) and must be computed again.
 
 ``--write-rate-table`` first builds the rate table from the Ge photoelectric
 cross section (``--sigma-pe``, default ``<inputs>/theory/ge_sigma_pe_xcom.csv``)
@@ -128,6 +130,23 @@ def table_header(path: Path) -> list[str]:
     return lines
 
 
+def require_compton_rate(path: Path) -> None:
+    """Refuse a rate table that makes a combined limit absorption only.
+
+    Raises
+    ------
+    SystemExit
+        If ``rate_compton`` is zero at every mass of the table.
+    """
+    if not np.any(load_rate_table(path).rate_compton > 0):
+        msg = (
+            f"rate_compton is zero in {path}, so limits computed with "
+            "--signal-model and this table are absorption only. Write the table "
+            "again and rerun expected_sensitivity.py."
+        )
+        raise SystemExit(msg)
+
+
 def main(argv: Sequence[str] | None = None) -> None:
     """Convert the expected rate limits to coupling limits and plot them."""
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
@@ -165,6 +184,12 @@ def main(argv: Sequence[str] | None = None) -> None:
         logger.warning(
             "Converting with %s, but the fit used %s for xi.", rate_path, recorded_table
         )
+
+    if recorded_model is not None:
+        # The recorded table gave the xi of the fit; rate_path only converts.
+        require_compton_rate(rate_path)
+        if recorded_table and Path(recorded_table).is_file():
+            require_compton_rate(Path(recorded_table))
 
     if args.write_rate_table:
         sigma_pe = load_sigma_pe(args.sigma_pe or default_path("sigma-pe"))

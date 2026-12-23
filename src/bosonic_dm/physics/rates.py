@@ -1,7 +1,7 @@
 # Copyright (C) 2026 Francesco Borra
 #
 
-r"""Absorption rates of bosonic DM in germanium, per unit coupling.
+r"""Absorption and dark Compton rates of bosonic DM in Ge, per unit coupling.
 
 A non-relativistic ALP or dark photon of mass ``m`` is absorbed like a photon
 of energy ``m`` (Pospelov, Ritz and Voloshin, PRD 78, 115012 (2008)):
@@ -17,8 +17,25 @@ number density ``rho_DM / m`` and ``N_A / A`` atoms per gram the rate is
 
 ``K`` is computed here from the constants: for ``rho_DM = 0.3 GeV/cm^3`` it
 is ``1.467e19`` and ``4.68e23`` (the values of PandaX-4T, PRL 134, 071004).
-GERDA (PRL 125, 011801) uses the rounded ``1.2e19`` and ``4e23``
-(``GERDA_PREFACTORS``, kept only for comparison).
+GERDA's first search (PRL 125, 011801) uses the rounded ``1.2e19`` and
+``4e23`` (``GERDA_PREFACTORS``, kept only for comparison); its second one
+(EPJC 84, 940 (2024)) uses the exact values, as here.
+
+Dark Compton scattering ``phi + e -> gamma + e`` follows Eqs. (7)-(10) of
+EPJC 84, 940 (2024), adapted from Hochberg et al., arXiv:2109.08168. With
+``N_e = 32`` electrons per Ge atom:
+
+    R_C = K_C * f(m) * (N_e / A) * g_phi * (keV / m)   per kg d
+
+    f_ALP(m) = m^2 (m + 2 m_e)^2 / (m + m_e)^4
+    f_V(m)   = (m + 2 m_e) (m^2 + 2 m_e m + 2 m_e^2) / (m + m_e)^3
+
+    K_C,ALP = K_V * alpha * lambda^2 / 4,   lambda = hbar / (m_e c)
+    K_C,V   = K_V * sigma_T / 4             (sigma_T: Thomson cross section)
+
+with ``lambda^2`` and ``sigma_T`` in barn: ``1.273e24`` and ``7.783e22`` for
+``rho_DM = 0.3 GeV/cm^3`` (GERDA: ``1.27e24`` and ``7.79e22``). For
+``m << m_e`` the dark-photon rate is the Thomson one.
 
 The rates are per unit ``g_phi``: ``g_ae^2`` for an ALP and
 ``kappa^2 = alpha'/alpha`` for a dark photon, as in
@@ -27,7 +44,6 @@ The rates are per unit ``g_phi``: ``g_ae^2`` for an ALP and
 
 from __future__ import annotations
 
-import logging
 import math
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -40,8 +56,6 @@ from scipy import constants
 from bosonic_dm.constants import M_E_KEV
 from bosonic_dm.fitting.signal_models import RATE_TABLE_COLUMNS, get_signal_model
 
-logger = logging.getLogger(__name__)
-
 # Local DM density in GeV/cm^3 (GERDA and PandaX-4T).
 RHO_DM_GEV_CM3 = 0.3
 
@@ -49,12 +63,19 @@ RHO_DM_GEV_CM3 = 0.3
 # on the isotope, so only the atoms per kg change with it.
 A_GE_ENRICHED = 76.0
 
-# Rounded Pospelov et al. prefactors used by GERDA, per kg d.
+# Electrons per Ge atom.
+N_E_GE = 32
+
+# Rounded Pospelov et al. prefactors used by GERDA in PRL 125, 011801, per kg d.
 GERDA_PREFACTORS = {"alp": 1.2e19, "dark-photon": 4.0e23}
+
+# Dark Compton prefactors of GERDA, EPJC 84, 940 (2024), Eqs. (7)-(8), per kg d.
+GERDA_COMPTON_PREFACTORS = {"alp": 1.27e24, "dark-photon": 7.79e22}
 
 SIGMA_PE_COLUMNS = ("energy_keV", "sigma_pe_b")
 
 _BARN_CM2 = 1e-24
+_BARN_M2 = 1e-28
 _SECONDS_PER_DAY = 86400.0
 _GRAMS_PER_KG = 1000.0
 _KEV_PER_GEV = 1e6
@@ -126,6 +147,62 @@ def absorption_rate(
     k = absorption_prefactor(name, rho_dm_gev_cm3=rho_dm_gev_cm3) / mass_number
     mass_factor = mass if name == "alp" else 1.0 / mass
     return k * mass_factor * sigma
+
+
+def compton_prefactor(model: str, *, rho_dm_gev_cm3: float = RHO_DM_GEV_CM3) -> float:
+    """Return ``K_C`` of the dark Compton rate, in 1/(kg d).
+
+    ``R_C = K_C * f(m) * (N_e / A) * g_phi * (keV/m)``.
+
+    Raises
+    ------
+    ValueError
+        If ``model`` is unknown or ``rho_dm_gev_cm3`` is not positive.
+    """
+    name = get_signal_model(model).name
+    flux_term = absorption_prefactor("dark-photon", rho_dm_gev_cm3=rho_dm_gev_cm3)
+    if name == "alp":
+        compton_length_m = constants.hbar / (constants.m_e * constants.c)
+        sigma_b = constants.fine_structure * compton_length_m**2 / _BARN_M2
+    else:
+        sigma_b = constants.value("Thomson cross section") / _BARN_M2
+    return flux_term * sigma_b / 4.0
+
+
+def compton_rate(
+    model: str,
+    mass_keV: float | np.ndarray,
+    *,
+    rho_dm_gev_cm3: float = RHO_DM_GEV_CM3,
+    mass_number: float = A_GE_ENRICHED,
+) -> np.ndarray:
+    """Dark Compton rate per unit ``g_phi`` in 1/(kg d).
+
+    Parameters
+    ----------
+    model
+        ``"alp"`` or ``"dark-photon"``.
+    mass_keV
+        DM mass in keV.
+    rho_dm_gev_cm3
+        Local DM density.
+    mass_number
+        Mass number ``A`` of the target.
+    """
+    name = get_signal_model(model).name
+    mass = np.asarray(mass_keV, dtype=float)
+    if np.any(mass <= 0) or not mass_number > 0:
+        msg = "Masses and A must be positive."
+        raise ValueError(msg)
+    k = compton_prefactor(name, rho_dm_gev_cm3=rho_dm_gev_cm3) * N_E_GE / mass_number
+    me = M_E_KEV
+    if name == "alp":
+        factor = mass**2 * (mass + 2 * me) ** 2 / (mass + me) ** 4
+    else:
+        factor = (
+            (mass + 2 * me) * (mass**2 + 2 * me * mass + 2 * me**2) / (mass + me) ** 3
+        )
+    return k * factor / mass
 
 
 @dataclass(frozen=True)
@@ -213,11 +290,7 @@ def build_rate_table(
     rho_dm_gev_cm3: float = RHO_DM_GEV_CM3,
     mass_number: float = A_GE_ENRICHED,
 ) -> pl.DataFrame:
-    """Rate table of ``model`` with the columns of ``signal_models.load_rate_table``.
-
-    ``rate_compton`` is 0: the Compton-like rate is not implemented yet, so a
-    signal model built on this table is absorption only.
-    """
+    """Rate table of ``model`` with the columns of ``signal_models.load_rate_table``."""
     masses = np.sort(np.asarray(masses_keV, dtype=float))
     rate_abs = absorption_rate(
         model,
@@ -226,16 +299,14 @@ def build_rate_table(
         rho_dm_gev_cm3=rho_dm_gev_cm3,
         mass_number=mass_number,
     )
-    logger.warning(
-        "rate_compton is set to 0 for %s: the Compton-like rate is not "
-        "implemented, so this table describes absorption only.",
-        model,
+    rate_c = compton_rate(
+        model, masses, rho_dm_gev_cm3=rho_dm_gev_cm3, mass_number=mass_number
     )
     return pl.DataFrame(
         {
             RATE_TABLE_COLUMNS[0]: masses,
             RATE_TABLE_COLUMNS[1]: rate_abs,
-            RATE_TABLE_COLUMNS[2]: np.zeros_like(masses),
+            RATE_TABLE_COLUMNS[2]: rate_c,
         }
     )
 
@@ -257,7 +328,9 @@ def write_rate_table(
         f"# rho_DM = {rho_dm_gev_cm3} GeV/cm^3, A = {mass_number}, "
         f"K = {absorption_prefactor(model, rho_dm_gev_cm3=rho_dm_gev_cm3):.4e}",
         f"# sigma_pe: {sigma_pe_source}",
-        "# rate_compton = 0: Compton-like rate not implemented (absorption only)",
+        "# rate_compton: K_C = "
+        f"{compton_prefactor(model, rho_dm_gev_cm3=rho_dm_gev_cm3):.4e}, "
+        f"N_e = {N_E_GE}",
     ]
     with path.open("w") as handle:
         handle.write("\n".join(header) + "\n")

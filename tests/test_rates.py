@@ -1,7 +1,7 @@
 # Copyright (C) 2026 Francesco Borra
 #
 
-"""Absorption rates, the rate-to-coupling conversion and its script."""
+"""Absorption and dark Compton rates, the rate-to-coupling conversion and its script."""
 
 from __future__ import annotations
 
@@ -12,7 +12,9 @@ from pathlib import Path
 import numpy as np
 import polars as pl
 import pytest
+from scipy import constants
 
+from bosonic_dm.constants import M_E_KEV
 from bosonic_dm.fitting.signal_models import (
     RateTable,
     coupling_from_rate,
@@ -20,11 +22,15 @@ from bosonic_dm.fitting.signal_models import (
     load_rate_table,
 )
 from bosonic_dm.physics.rates import (
+    GERDA_COMPTON_PREFACTORS,
     GERDA_PREFACTORS,
+    N_E_GE,
     PhotoelectricTable,
     absorption_prefactor,
     absorption_rate,
     build_rate_table,
+    compton_prefactor,
+    compton_rate,
     load_sigma_pe,
     write_rate_table,
 )
@@ -67,6 +73,70 @@ def test_absorption_rate_scales_with_mass_and_a() -> None:
         absorption_rate("axion", mass, 1.0)
 
 
+def test_compton_prefactors_match_the_constants_and_gerda() -> None:
+    for model, exact in (("alp", 1.2730e24), ("dark-photon", 7.7827e22)):
+        prefactor = compton_prefactor(model)
+        assert prefactor == pytest.approx(exact, rel=1e-3)
+        assert prefactor == pytest.approx(GERDA_COMPTON_PREFACTORS[model], rel=0.01)
+        assert compton_prefactor(model, rho_dm_gev_cm3=0.6) == pytest.approx(
+            2 * prefactor
+        )
+
+
+@pytest.mark.parametrize(
+    ("model", "expected"),
+    [
+        ("alp", [5.785e20, 5.943e20, 4.204e20]),
+        ("dark-photon", [6.188e20, 1.239e20, 4.887e19]),
+    ],
+)
+def test_compton_rate_reference_values(model: str, expected: list[float]) -> None:
+    rate = compton_rate(model, np.array([150.0, 500.0, 1000.0]), mass_number=76.0)
+    np.testing.assert_allclose(rate, expected, rtol=1e-3)
+
+
+def test_compton_rate_low_mass_limits() -> None:
+    mass = 1e-3
+    electrons = N_E_GE / 76.0
+    # Dark photon: Thomson scattering of a flux K_V / m off N_e electrons.
+    thomson_b = constants.value("Thomson cross section") * 1e28
+    assert compton_rate("dark-photon", mass, mass_number=76.0) == pytest.approx(
+        absorption_prefactor("dark-photon") * thomson_b * electrons / mass, rel=1e-4
+    )
+    # ALP: f -> 4 m^2 / m_e^2.
+    assert compton_rate("alp", mass, mass_number=76.0) == pytest.approx(
+        compton_prefactor("alp") * 4.0 * mass / M_E_KEV**2 * electrons, rel=1e-4
+    )
+
+
+@pytest.mark.parametrize("model", ["alp", "dark-photon"])
+def test_compton_rate_scales_with_density_and_molar_mass(model: str) -> None:
+    mass = np.array([150.0, 500.0])
+    rate = compton_rate(model, mass, mass_number=76.0)
+    np.testing.assert_allclose(
+        compton_rate(model, mass, rho_dm_gev_cm3=0.6, mass_number=76.0), 2 * rate
+    )
+    natural = compton_rate(model, mass, mass_number=72.63)
+    np.testing.assert_allclose(natural, rate * 76.0 / 72.63)
+    np.testing.assert_allclose(
+        natural / absorption_rate(model, mass, 1.0, mass_number=72.63),
+        rate / absorption_rate(model, mass, 1.0, mass_number=76.0),
+    )
+
+
+def test_compton_rate_rejects_invalid_inputs() -> None:
+    with pytest.raises(ValueError, match="Unknown signal model"):
+        compton_prefactor("axion")
+    with pytest.raises(ValueError, match="Unknown signal model"):
+        compton_rate("axion", 100.0)
+    with pytest.raises(ValueError, match="must be positive"):
+        compton_rate("alp", np.array([100.0, 0.0]))
+    with pytest.raises(ValueError, match="must be positive"):
+        compton_rate("alp", 100.0, mass_number=0.0)
+    with pytest.raises(ValueError, match="rho_DM"):
+        compton_rate("alp", 100.0, rho_dm_gev_cm3=0.0)
+
+
 def test_photoelectric_table_interpolates_log_log(tmp_path: Path) -> None:
     energies = np.array([50.0, 100.0, 400.0, 1000.0])
     table = _power_law_sigma(energies)
@@ -92,15 +162,18 @@ def test_rate_table_round_trip(
     masses = np.arange(100.0, 111.0)
     with caplog.at_level(logging.WARNING):
         frame = build_rate_table("alp", masses, sigma)
-    assert "not implemented" in caplog.text
+    assert not caplog.records
     path = write_rate_table(
         frame, tmp_path / "theory" / "alp_rates.csv", model="alp", sigma_pe_source="x"
     )
-    assert path.read_text().startswith("# alp rates")
+    text = path.read_text()
+    assert text.startswith("# alp rates")
+    assert f"K_C = {compton_prefactor('alp'):.4e}, N_e = 32" in text
     table = load_rate_table(path)
     np.testing.assert_allclose(table.mass_keV, masses)
     np.testing.assert_allclose(table.rate_abs, frame["rate_abs"].to_numpy())
-    np.testing.assert_array_equal(table.rate_compton, 0.0)
+    np.testing.assert_allclose(table.rate_compton, compton_rate("alp", masses))
+    assert np.all(table.xi > 0)
 
 
 def _table() -> RateTable:
@@ -163,7 +236,9 @@ def test_plot_expected_coupling_writes_png(tmp_path: Path) -> None:
         plot_expected_coupling(summary, "axion")
 
 
-def _limits_dir(tmp_path: Path, signal_model: str | None = None) -> Path:
+def _limits_dir(
+    tmp_path: Path, signal_model: str | None = None, rate_table: Path | None = None
+) -> Path:
     limits = tmp_path / "limits"
     limits.mkdir(parents=True)
     _summary().write_parquet(limits / "expected_limits.parquet")
@@ -174,7 +249,7 @@ def _limits_dir(tmp_path: Path, signal_model: str | None = None) -> Path:
             "inputs": {
                 "config": None,
                 "signal_model": signal_model,
-                "rate_table": None,
+                "rate_table": None if rate_table is None else str(rate_table),
             },
         },
         limits / "expected_limits.yaml",
@@ -216,3 +291,41 @@ def test_script_checks_the_model(tmp_path: Path) -> None:
         script.main(["--limits-dir", str(combined), "--model", "dark-photon"])
     with pytest.raises(SystemExit, match="xi the fit used"):
         script.main(["--limits-dir", str(combined), "--write-rate-table"])
+
+
+def _write_rates(path: Path, rate_compton: float) -> Path:
+    path.write_text(
+        "mass_keV,rate_abs,rate_compton\n"
+        f"100,1e19,{rate_compton}\n300,4e19,{rate_compton}\n"
+    )
+    return path
+
+
+def test_script_labels_combined_limits(tmp_path: Path) -> None:
+    rates = _write_rates(tmp_path / "rates.csv", 1e20)
+    limits = _limits_dir(tmp_path, signal_model="alp", rate_table=rates)
+    script.main(["--limits-dir", str(limits)])
+    record = read_yaml(limits / "coupling_limits_alp.yaml")
+    assert record["channels_in_fit"] == "absorption + Compton-like"
+
+
+def test_script_rejects_combined_limits_without_compton_rate(tmp_path: Path) -> None:
+    zero = _write_rates(tmp_path / "zero.csv", 0.0)
+    limits = _limits_dir(tmp_path, signal_model="alp", rate_table=zero)
+    with pytest.raises(SystemExit, match="rate_compton"):
+        script.main(["--limits-dir", str(limits)])
+    # A good table for the conversion does not change the xi the fit used.
+    good = _write_rates(tmp_path / "good.csv", 1e20)
+    with pytest.raises(SystemExit, match=r"zero\.csv"):
+        script.main(["--limits-dir", str(limits), "--rate-table", str(good)])
+    assert not list(limits.glob("coupling_limits_*"))
+
+
+def test_script_accepts_zero_compton_rate_for_absorption_only(tmp_path: Path) -> None:
+    zero = _write_rates(tmp_path / "zero.csv", 0.0)
+    limits = _limits_dir(tmp_path)
+    script.main(
+        ["--limits-dir", str(limits), "--model", "alp", "--rate-table", str(zero)]
+    )
+    record = read_yaml(limits / "coupling_limits_alp.yaml")
+    assert record["channels_in_fit"] == "absorption only"
