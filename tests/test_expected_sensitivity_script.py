@@ -26,7 +26,7 @@ from bosonic_dm.fitting.sensitivity import draw_background_toys
 from bosonic_dm.fitting.signal_template import SignalWindow
 from bosonic_dm.pipeline.background import background_fit_dir
 from bosonic_dm.pipeline.sensitivity import load_signal_inputs
-from bosonic_dm.yaml_io import read_yaml
+from bosonic_dm.yaml_io import read_yaml, write_yaml
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "expected_sensitivity.py"
 _spec = importlib.util.spec_from_file_location("expected_sensitivity", SCRIPT)
@@ -195,3 +195,33 @@ def test_interaction_and_signal_model_are_exclusive(tmp_path: Path) -> None:
         )
     with pytest.raises(SystemExit):
         script.parse_args([*base, "--rate-table", "r.csv"])
+
+
+def test_systematics_can_be_taken_one_at_a_time(
+    config: AnalysisConfig, tmp_path: Path
+) -> None:
+    del config  # writes the pipeline outputs
+    values = tmp_path / "values.yaml"
+    write_yaml(
+        {
+            "schema_version": 1,
+            "efficiency_relative_sd": {"volume": 0.04, "quality_cuts": None},
+            "energy_scale_sd_keV": 0.3,
+            "fwhm_sd_keV": 0.1,
+        },
+        values,
+    )
+    option = ("--systematics", str(values))
+    record = read_yaml(_run(tmp_path, *option) / "expected_limits.yaml")
+    assert record["systematics"]["fwhm_sd_keV"] == 0.1
+    outdir = _run(tmp_path, *option, "--only-systematic", "volume")
+    record = read_yaml(outdir / "expected_limits.yaml")
+    assert record["systematics"] == {
+        "efficiency_relative_sd": {"volume": 0.04, "quality_cuts": 0.0},
+        "energy_scale_sd_keV": 0.0,
+        "fwhm_sd_keV": 0.0,
+    }
+    with pytest.raises(SystemExit, match="no value yet"):
+        _run(tmp_path, *option, "--only-systematic", "quality_cuts")
+    with pytest.raises(SystemExit):
+        _run(tmp_path, "--only-systematic", "volume")

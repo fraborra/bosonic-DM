@@ -14,6 +14,13 @@ limit is absorption only and ``--model`` picks the conversion. Limits from
 ``--signal-model`` are refused if ``rate_compton`` is zero in their rate table:
 they are absorption only (``xi = 0``) and must be computed again.
 
+``--cut-acceptance configs/signal_systematics.yaml`` divides the rate limits by
+the acceptance of the quality cuts and of the LAr veto for accidental light,
+which the simulated efficiencies of the fit do not contain:
+``g = sqrt(R90 / (acceptance(m) * 365.25 * R_abs(m)))``. It is applied here and
+nowhere else; the ``r90_*`` columns stay those of the fit. Without the option
+the couplings are not corrected, and the script says so.
+
 ``--write-rate-table`` first builds the rate table from the Ge photoelectric
 cross section (``--sigma-pe``, default ``<inputs>/theory/ge_sigma_pe_xcom.csv``)
 with ``bosonic_dm.physics.rates``.
@@ -63,6 +70,11 @@ from bosonic_dm.fitting.signal_models import (
     require_compton_rate,
 )
 from bosonic_dm.fitting.stan_utils import sha256_file
+from bosonic_dm.fitting.systematics import (
+    CutAcceptance,
+    load_cut_acceptance,
+    load_signal_systematics,
+)
 from bosonic_dm.physics.rates import (
     A_GE_ENRICHED,
     RHO_DM_GEV_CM3,
@@ -106,6 +118,14 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         type=Path,
         default=None,
         help="Analysis YAML; default: the one recorded with the limits.",
+    )
+    parser.add_argument(
+        "--cut-acceptance",
+        type=Path,
+        default=None,
+        metavar="FILE",
+        help="Correct for the cut acceptances of this file "
+        "(configs/signal_systematics.yaml).",
     )
     parser.add_argument("--rate-table", type=Path, default=None)
     parser.add_argument(
@@ -192,6 +212,7 @@ def load_grid_limits(directory: Path, record: Mapping[str, Any]) -> pl.DataFrame
         return {
             **{key: source.get(key) for key in keys},
             "signal_model": source.get("inputs", {}).get("signal_model"),
+            "systematics": source.get("systematics"),
             "background files": {
                 name: group.get("files_sha256")
                 for name, group in (source.get("groups") or {}).items()
@@ -204,6 +225,29 @@ def load_grid_limits(directory: Path, record: Mapping[str, Any]) -> pl.DataFrame
         msg = f"The grid limits in {directory} differ from the Stan ones: {different}."
         raise SystemExit(msg)
     return table
+
+
+def cut_acceptance_for(path: Path, record: Mapping[str, Any]) -> CutAcceptance:
+    """Cut acceptances of ``path``, checked against the limits of ``record``.
+
+    Raises
+    ------
+    SystemExit
+        If an acceptance is missing, the limits already contain one, or they
+        were marginalised with other uncertainties than those of ``path``.
+    """
+    if record.get("cut_acceptance") is not None:
+        msg = "The rate limits already contain the cut acceptance."
+        raise SystemExit(msg)
+    try:
+        acceptance = load_cut_acceptance(path)
+        uncertainties = load_signal_systematics(path).record()
+    except ValueError as err:
+        raise SystemExit(str(err)) from err
+    if record.get("systematics") not in (None, uncertainties):
+        msg = f"The limits were marginalised with other uncertainties than {path}."
+        raise SystemExit(msg)
+    return acceptance
 
 
 def main(argv: Sequence[str] | None = None) -> None:
@@ -222,6 +266,14 @@ def main(argv: Sequence[str] | None = None) -> None:
         raise SystemExit(msg)
     summary = pl.read_parquet(args.limits_dir / "expected_limits.parquet")
     method = limits_method(summary, record)
+    acceptance = None
+    if args.cut_acceptance is not None:
+        acceptance = cut_acceptance_for(args.cut_acceptance, record)
+    else:
+        logger.warning(
+            "No --cut-acceptance: the couplings are not corrected for the quality "
+            "cuts and the LAr veto."
+        )
     grid = None
     if args.grid_limits_dir is not None:
         if method != "stan":
@@ -290,7 +342,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         logger.info("Rate table written to %s.", rate_path)
 
     table = load_rate_table(rate_path)
-    result = coupling_summary(summary, table)
+    result = coupling_summary(summary, table, acceptance)
 
     outdir = args.outdir or args.limits_dir
     outdir.mkdir(parents=True, exist_ok=True)
@@ -306,7 +358,13 @@ def main(argv: Sequence[str] | None = None) -> None:
         {
             "model": model,
             "method": method,
-            "conversion": "g = sqrt(R90 / (365.25 * R_abs(m)))",
+            "conversion": (
+                "g = sqrt(R90 / (365.25 * R_abs(m)))"
+                if acceptance is None
+                else "g = sqrt(R90 / (cut_acceptance(m) * 365.25 * R_abs(m)))"
+            ),
+            "cut_acceptance": None if acceptance is None else acceptance.record(),
+            "systematics": record.get("systematics"),
             "channels_in_fit": channels,
             "rate_table": str(rate_path),
             "rate_table_header": header,
@@ -329,7 +387,7 @@ def main(argv: Sequence[str] | None = None) -> None:
             model,
             peaks_keV=lines["peaks_keV"],
             half_width_keV=lines["half_width_keV"],
-            grid=None if grid is None else coupling_summary(grid, table),
+            grid=(None if grid is None else coupling_summary(grid, table, acceptance)),
             note=note,
             title=f"Expected {credibility:.0%} upper limit, Stan, {n_toys} toys",
             output_path=paths["plot"],

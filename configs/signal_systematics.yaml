@@ -1,0 +1,35 @@
+# Systematic uncertainties of the signal and acceptances of the data cuts.
+#
+# --systematics (stan_grid_comparison.py, expected_sensitivity.py) reads the
+# uncertainties; --cut-acceptance (coupling_limits.py) reads the acceptances.
+# Both options must get the same file.
+schema_version: 1
+
+# Relative uncertainties of the signal efficiency, common to all groups and
+# added in quadrature.
+efficiency_relative_sd:
+  # GERDA, EPJC 84, 940 (2024), Sect. 4.4 (decided 2026-12-24).
+  active_volume: 0.04
+  # 0.5 points on 93.3 %, forced triggers and 40K peak.
+  lar_veto: 0.00536
+  # 0.5 points on 97.5 %, conservative (decided 2026-12-24): difference between
+  # the events with LAr light at 1022-1300 keV (97.66 %) and the 40K and 42K
+  # peaks (97.17 %).
+  # A null source is not measured yet: the standard limits are refused.
+  quality_cuts: 0.00513
+
+# Standard deviations of one energy shift and one FWHM change common to all
+# groups. Values of the 0vbb analysis at Q_bb.
+energy_scale_sd_keV: 0.3
+fwhm_sd_keV: 0.1
+
+# Fraction of signal events kept by the cuts that the simulation does not
+# contain. They correct the central value, once, in coupling_limits.py.
+cut_acceptance:
+  # Accidental light in the LAr.
+  lar_veto: 0.933
+  # Measured between 110 and 1022 keV on events with LAr light, the same at all
+  # energies and in all groups (2026-12-24, notebooks/quality_cuts_acceptance.ipynb).
+  # A number, or {energy_keV: [...], acceptance: [...]}, interpolated linearly
+  # and constant outside the range.
+  quality_cuts: 0.975

@@ -1,8 +1,12 @@
 # Binned background fit
 
-This directory holds two models. `background.stan` is documented here.
-`signal.stan`, the fixed-background signal fit at one mass, is documented in
-[`docs/fitting.md`](../docs/fitting.md#signal-fit).
+This directory holds three models. `background.stan` is documented here.
+`signal.stan`, the fixed-background signal fit at one mass, and
+`signal_systematics.stan`, the same fit with the efficiency, energy scale and
+resolution marginalised, are documented in
+[`docs/fitting.md`](../docs/fitting.md#signal-fit). Do not edit `signal.stan`:
+its hash is in the `fit_settings.yaml` of the finished scans, and a changed file
+stops them from being read or extended.
 
 `background.stan` fits independent, raw histogram counts with
 

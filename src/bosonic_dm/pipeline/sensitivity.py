@@ -35,6 +35,7 @@ from bosonic_dm.fitting.signal_template import (
     group_efficiency,
     load_background_prediction,
 )
+from bosonic_dm.fitting.systematics import SignalSystematics, load_signal_systematics
 from bosonic_dm.pipeline.background import background_fit_dir, load_background_groups
 from bosonic_dm.yaml_io import read_yaml
 
@@ -339,6 +340,28 @@ def add_signal_arguments(parser: argparse.ArgumentParser) -> None:
         default=None,
         help="Rate table of --signal-model; default <inputs>/theory/<model>_rates.csv.",
     )
+
+
+def add_systematics_argument(parser: argparse.ArgumentParser) -> None:
+    """Add ``--systematics``, the file of the signal uncertainties."""
+    parser.add_argument(
+        "--systematics",
+        type=Path,
+        default=None,
+        metavar="FILE",
+        help="Marginalise the signal efficiency, energy scale and resolution with "
+        "the uncertainties of this file (configs/signal_systematics.yaml).",
+    )
+
+
+def load_systematics_argument(path: Path | None) -> SignalSystematics | None:
+    """Systematics of ``--systematics``; a source without a value is logged."""
+    if path is None:
+        return None
+    systematics = load_signal_systematics(path)
+    if systematics.missing:
+        logger.warning("%s has no value for %s.", path, systematics.missing)
+    return systematics
 
 
 def check_signal_arguments(

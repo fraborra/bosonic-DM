@@ -22,7 +22,10 @@ from bosonic_dm.fitting.background_fit import (
     save_background_fit,
     summarize_background_fit,
 )
-from bosonic_dm.fitting.signal_fit import SIGNAL_STAN_FILE
+from bosonic_dm.fitting.signal_fit import (
+    SIGNAL_STAN_FILE,
+    SIGNAL_SYSTEMATICS_STAN_FILE,
+)
 
 TOY_Q = 2039.0
 TOY_PREFIT = {
@@ -85,6 +88,20 @@ def signal_model(tmp_path_factory: pytest.TempPathFactory):
         pytest.skip("CmdStan is not installed")
     target = tmp_path_factory.mktemp("stan_signal") / SIGNAL_STAN_FILE.name
     shutil.copyfile(SIGNAL_STAN_FILE, target)
+    return cmdstanpy.CmdStanModel(stan_file=str(target))
+
+
+@pytest.fixture(scope="session")
+def systematics_model(tmp_path_factory: pytest.TempPathFactory):
+    """Compile ``stan/signal_systematics.stan``, once per session."""
+    cmdstanpy = pytest.importorskip("cmdstanpy")
+    try:
+        cmdstanpy.cmdstan_path()
+    except ValueError:
+        pytest.skip("CmdStan is not installed")
+    name = SIGNAL_SYSTEMATICS_STAN_FILE.name
+    target = tmp_path_factory.mktemp("stan_systematics") / name
+    shutil.copyfile(SIGNAL_SYSTEMATICS_STAN_FILE, target)
     return cmdstanpy.CmdStanModel(stan_file=str(target))
 
 

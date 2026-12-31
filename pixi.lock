@@ -456,6 +456,7 @@ environments:
       - conda: https://conda.anaconda.org/conda-forge/noarch/xarray-einstats-0.10.0-pyhd8ed1ab_0.conda
       - conda: https://conda.anaconda.org/conda-forge/noarch/yarl-1.24.2-pyh7db6752_0.conda
       - conda: https://conda.anaconda.org/conda-forge/noarch/zipp-4.1.0-pyhcf101f3_0.conda
+      - pypi: ./
       - pypi: https://files.pythonhosted.org/packages/03/6b/1d6c937b9c02ff1735f23e13d879c0337efbdd8b2e4f5d5ab71e9eb0f387/legend_pygeom_optics-0.17.2-py3-none-any.whl
       - pypi: https://files.pythonhosted.org/packages/0a/ac/c71db56079a5966ea365d29be0dafee6fd5ab9b8c7914b6507bc1a179134/pint_pandas-0.8.0-py3-none-any.whl
       - pypi: https://files.pythonhosted.org/packages/0d/f0/d6a67b648a6ba78d73384741c1671e3b08e80757b20da8b54e6ebb0d3ddd/reboost-0.10.3-py3-none-any.whl
@@ -887,6 +888,7 @@ environments:
       - conda: https://conda.anaconda.org/conda-forge/osx-arm64/zlib-1.3.2-h8088a28_2.conda
       - conda: https://conda.anaconda.org/conda-forge/osx-arm64/zlib-ng-2.3.3-hed4e4f5_1.conda
       - conda: https://conda.anaconda.org/conda-forge/osx-arm64/zstd-1.5.7-hbf9d68e_6.conda
+      - pypi: ./
       - pypi: https://files.pythonhosted.org/packages/03/6b/1d6c937b9c02ff1735f23e13d879c0337efbdd8b2e4f5d5ab71e9eb0f387/legend_pygeom_optics-0.17.2-py3-none-any.whl
       - pypi: https://files.pythonhosted.org/packages/0a/ac/c71db56079a5966ea365d29be0dafee6fd5ab9b8c7914b6507bc1a179134/pint_pandas-0.8.0-py3-none-any.whl
       - pypi: https://files.pythonhosted.org/packages/0d/f0/d6a67b648a6ba78d73384741c1671e3b08e80757b20da8b54e6ebb0d3ddd/reboost-0.10.3-py3-none-any.whl
@@ -1381,6 +1383,7 @@ environments:
       - conda: https://conda.anaconda.org/conda-forge/noarch/xarray-einstats-0.10.0-pyhd8ed1ab_0.conda
       - conda: https://conda.anaconda.org/conda-forge/noarch/yarl-1.24.2-pyh7db6752_0.conda
       - conda: https://conda.anaconda.org/conda-forge/noarch/zipp-4.1.0-pyhcf101f3_0.conda
+      - pypi: ./
       - pypi: https://files.pythonhosted.org/packages/03/6b/1d6c937b9c02ff1735f23e13d879c0337efbdd8b2e4f5d5ab71e9eb0f387/legend_pygeom_optics-0.17.2-py3-none-any.whl
       - pypi: https://files.pythonhosted.org/packages/0a/ac/c71db56079a5966ea365d29be0dafee6fd5ab9b8c7914b6507bc1a179134/pint_pandas-0.8.0-py3-none-any.whl
       - pypi: https://files.pythonhosted.org/packages/0d/f0/d6a67b648a6ba78d73384741c1671e3b08e80757b20da8b54e6ebb0d3ddd/reboost-0.10.3-py3-none-any.whl
@@ -1812,6 +1815,7 @@ environments:
       - conda: https://conda.anaconda.org/conda-forge/osx-arm64/zlib-1.3.2-h8088a28_2.conda
       - conda: https://conda.anaconda.org/conda-forge/osx-arm64/zlib-ng-2.3.3-hed4e4f5_1.conda
       - conda: https://conda.anaconda.org/conda-forge/osx-arm64/zstd-1.5.7-hbf9d68e_6.conda
+      - pypi: ./
       - pypi: https://files.pythonhosted.org/packages/03/6b/1d6c937b9c02ff1735f23e13d879c0337efbdd8b2e4f5d5ab71e9eb0f387/legend_pygeom_optics-0.17.2-py3-none-any.whl
       - pypi: https://files.pythonhosted.org/packages/0a/ac/c71db56079a5966ea365d29be0dafee6fd5ab9b8c7914b6507bc1a179134/pint_pandas-0.8.0-py3-none-any.whl
       - pypi: https://files.pythonhosted.org/packages/0d/f0/d6a67b648a6ba78d73384741c1671e3b08e80757b20da8b54e6ebb0d3ddd/reboost-0.10.3-py3-none-any.whl
@@ -12410,6 +12414,53 @@ packages:
   purls: []
   size: 433413
   timestamp: 1764777166076
+- pypi: ./
+  name: bosonic-dm
+  requires_dist:
+  - awkward
+  - dbetto>=1.3.2
+  - h5py
+  - hist
+  - legend-dataflow-scripts>=0.2.2
+  - legend-pydataobj>=1.17.1
+  - legend-pygeom-l200>=0.8
+  - legend-pygeom-tools>=0.2
+  - legend-pygeom-hpges>=0.9
+  - matplotlib
+  - mplhep>=1.0
+  - numpy
+  - psutil
+  - dspeed
+  - pygama>=2.3.6
+  - pylegendmeta>=1.3.5
+  - reboost>=0.10.3,<0.11
+  - revertex>=0.1.2
+  - ruamel-yaml
+  - tqdm
+  - pandas
+  - scipy
+  - uproot
+  - numba
+  - xarray
+  - scikit-learn
+  - particle
+  - hepunits
+  - h5netcdf
+  - corner
+  - emcee
+  - arviz
+  - getdist
+  - ultranest
+  - tables
+  - pyarrow
+  - polars
+  - jax
+  - torch
+  - legend-daq2lh5
+  - cmdstanpy
+  - pytest>=6 ; extra == 'test'
+  - pytest-cov>=3 ; extra == 'test'
+  requires_python: '>=3.11'
 - pypi: https://files.pythonhosted.org/packages/03/6b/1d6c937b9c02ff1735f23e13d879c0337efbdd8b2e4f5d5ab71e9eb0f387/legend_pygeom_optics-0.17.2-py3-none-any.whl
   name: legend-pygeom-optics
   version: 0.17.2

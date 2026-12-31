@@ -16,6 +16,11 @@ Example (NERSC, from the repository root)::
         --config configs/nersc.yaml \
         --masses 300,500,800 --n-toys 200 --outdir data/v5/sensitivity/smoke
 
+``--systematics configs/signal_systematics.yaml`` marginalises the signal
+efficiency, energy scale and resolution on the same toys;
+``--only-systematic <name>`` keeps one source and fixes the others, to see its
+effect alone.
+
 Outputs in ``--outdir``: ``limits_per_toy.parquet``,
 ``expected_limits.parquet``, ``expected_limits.yaml``,
 ``expected_limits.png`` and one ``window_<mass>keV.png`` per
@@ -49,8 +54,10 @@ from bosonic_dm.fitting.signal_template import (
 )
 from bosonic_dm.pipeline.sensitivity import (
     add_signal_arguments,
+    add_systematics_argument,
     check_signal_arguments,
     load_signal_inputs,
+    load_systematics_argument,
     parse_masses,
     signal_kwargs,
     usable_masses,
@@ -79,6 +86,14 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--credibility", type=float, default=0.9)
     parser.add_argument("--half-width", type=float, default=12.5)
     parser.add_argument("--exposure-key", default="expo")
+    add_systematics_argument(parser)
+    parser.add_argument(
+        "--only-systematic",
+        default=None,
+        metavar="NAME",
+        help="Keep this source of --systematics and fix the others: a name under "
+        "efficiency_relative_sd, energy_scale or fwhm.",
+    )
     parser.add_argument(
         "--window-plot-masses",
         type=parse_masses,
@@ -88,6 +103,8 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--outdir", type=Path, required=True)
     args = parser.parse_args(argv)
     check_signal_arguments(parser, args)
+    if args.only_systematic is not None and args.systematics is None:
+        parser.error("--only-systematic needs --systematics.")
     return args
 
 
@@ -132,6 +149,12 @@ def main(argv: Sequence[str] | None = None) -> None:
         level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s"
     )
     args = parse_args(argv)
+    try:
+        systematics = load_systematics_argument(args.systematics)
+        if args.only_systematic is not None:
+            systematics = systematics.only(args.only_systematic)
+    except ValueError as err:
+        raise SystemExit(str(err)) from err
     args.outdir.mkdir(parents=True, exist_ok=True)
 
     config = load_analysis_config(args.config)
@@ -171,6 +194,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         n_toys=args.n_toys,
         base_seed=args.seed,
         credibility=args.credibility,
+        systematics=systematics,
         **window_options,
     )
 
