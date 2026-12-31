@@ -9,16 +9,16 @@
 - `configs/`: `default.yaml`, `example-local.yaml`, `nersc.yaml`
 - `scripts/`: `expected_sensitivity.py`, `submit_sensitivity.sh`, ...
 - `tests/`, `notebooks/`, `docs/`
-- Live tracker: `tracker-claude/OPEN_TODOS.md` (update it when finishing a
+- Live tracker: `../tracker-claude/OPEN_TODOS.md` (update it when finishing a
   task). Same folder: modelling decisions in `fitting-decisions.md` and
   `UNCERTAINTY_ESTIMATION.md`; `*_IMPLEMENTATION_PLAN.md` are historical.
-- `tracker-francesco/`: the user's own short lists (Italian, ready-to-run
+- `../tracker-francesco/`: the user's own short lists (Italian, ready-to-run
   commands). Start from `STUDIES.md`. Put there only what the user has to run
-  or decide; technical detail goes in `tracker-claude/`.
+  or decide; technical detail goes in `../tracker-claude/`.
 - `docs/results.md`: how each result of the thesis was obtained. Update it when
   a result, its command or its output file changes.
-- This directory is the git repository. The parent directory only holds planning
-  notes, which are not versioned here; the trackers are git-ignored.
+- This directory is the code repository. The parent directory is a separate,
+  private repository with the trackers and the planning notes.
 
 ## Python
 
