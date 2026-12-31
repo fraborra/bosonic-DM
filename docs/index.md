@@ -16,6 +16,8 @@
 ## Reference
 
 - [Command-line reference](cli.md) lists the main pipeline and utility commands.
+- [How the results were obtained](results.md) gives the commands, inputs, and
+  output files behind each result of the thesis.
 - [Development guide](development.md) explains the source layout and project
   checks.
 - [`stan/README.md`](../stan/README.md) documents the background Stan model; the
@@ -31,7 +33,9 @@ inference.
 
 A Stan background fit and a first-stage signal fit are available from the Python
 API. The background fit is under validation. The signal fit keeps the background
-and signal response fixed, so its limits do not yet include those uncertainties.
+fixed, so its limits do not yet include that uncertainty. The uncertainties of
+the signal response enter only with `--systematics`; see
+[Signal systematics](fitting.md#signal-systematics).
 
 The analysis is under active development. Check each run's manifest and warnings
 before consuming an output, and validate products on the relevant production
