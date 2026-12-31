@@ -35,12 +35,11 @@ from typing import Any
 
 import matplotlib.pyplot as plt
 import numpy as np
-from dbetto import Props
 
 from bosonic_dm.config import AnalysisConfig, load_analysis_config
-from bosonic_dm.efficiency import efficiency_table_path, load_efficiency_table
 from bosonic_dm.fitting.signal_fit import (
     SIGNAL_STAN_FILE,
+    STAN_GRID_AGREEMENT_MCSE,
     build_signal_stan_data,
     rate_posterior_quantiles,
     run_signal_fit,
@@ -51,20 +50,18 @@ from bosonic_dm.fitting.signal_fit import (
 from bosonic_dm.fitting.signal_template import (
     SignalWindow,
     build_signal_window,
-    group_efficiency,
-    load_background_prediction,
 )
-from bosonic_dm.pipeline.background import background_fit_dir, load_background_groups
+from bosonic_dm.pipeline.sensitivity import (
+    add_signal_arguments,
+    check_signal_arguments,
+    load_signal_inputs,
+    signal_kwargs,
+    signal_provenance,
+)
 from bosonic_dm.plotting.signal_fit import plot_window_fit
 from bosonic_dm.yaml_io import write_yaml
 
 logger = logging.getLogger("signal_fit_one_mass")
-
-# Stan and grid limits agree if they differ by less than this many Monte
-# Carlo standard errors of the Stan quantile, as in tests/test_stan_signal.py.
-# Over 12 seeds on one toy the Stan R90 was unbiased, but its spread was about
-# 1.5 times the ArviZ quantile MCSE, so 3 MCSE would fail too often.
-AGREEMENT_MCSE = 4.0
 
 
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
@@ -73,7 +70,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--config", type=Path, required=True, help="Analysis YAML.")
     parser.add_argument("--mass", type=float, required=True, help="DM mass [keV].")
     parser.add_argument("--outdir", type=Path, required=True)
-    parser.add_argument("--interaction", default="axio-electric")
+    add_signal_arguments(parser)
     parser.add_argument("--selection", default="all", help="Efficiency selection.")
     parser.add_argument(
         "--groups", nargs="+", default=None, help="Groups to use (default: all)."
@@ -94,6 +91,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         help="Fit the observed counts instead of a toy.",
     )
     args = parser.parse_args(argv)
+    check_signal_arguments(parser, args)
     if args.inject < 0:
         parser.error("--inject must be nonnegative.")
     return args
@@ -107,36 +105,22 @@ def load_window(
     interaction: str = "axio-electric",
     selection: str = "all",
     half_width_keV: float = 12.5,
+    signal_model: str | None = None,
+    rate_table: Path | None = None,
 ) -> SignalWindow:
     """Build the signal window at one mass from the pipeline outputs."""
-    groups_dict = load_background_groups(config)
-    names = list(groups) if groups else list(groups_dict)
-    missing = sorted(set(names) - set(groups_dict))
-    if missing:
-        msg = f"Groups not in {config.detector_groups}: {missing}."
-        raise ValueError(msg)
-    groups_dict = {name: groups_dict[name] for name in names}
-
-    backgrounds = {
-        name: load_background_prediction(background_fit_dir(config, name), group=name)
-        for name in names
-    }
-    failed = [name for name, b in backgrounds.items() if not b.passed_diagnostics]
-    if failed:
-        logger.warning("Background fits that failed their diagnostics: %s", failed)
-
-    eres_path = config.paths.inputs_root / "dictionaries" / "eres_dict.yaml"
-    eres_dict = Props.read_from(str(eres_path))
-    table = load_efficiency_table(
-        efficiency_table_path(config.paths.dictionaries_root, interaction)
+    inputs = load_signal_inputs(
+        config,
+        groups=groups,
+        interaction=interaction,
+        selection=selection,
+        signal_model=signal_model,
+        rate_table=rate_table,
     )
-    efficiencies = group_efficiency(table, groups_dict, selection=selection)
     return build_signal_window(
         mass_keV,
-        backgrounds,
-        eres_dict=eres_dict,
-        groups_dict=groups_dict,
-        group_efficiencies=efficiencies,
+        inputs.backgrounds,
+        **inputs.window_options,
         half_width_keV=half_width_keV,
     )
 
@@ -241,7 +225,9 @@ def check_mass(
 
     mcse = summary.rate["upper_limit_mcse"]
     difference = summary.upper_limit - grid_limit
-    agree = bool(np.isfinite(mcse) and abs(difference) <= AGREEMENT_MCSE * mcse)
+    agree = bool(
+        np.isfinite(mcse) and abs(difference) <= STAN_GRID_AGREEMENT_MCSE * mcse
+    )
     checks: dict[str, Any] = {
         "mass_keV": window.mass_keV,
         "dataset": dataset,
@@ -331,9 +317,9 @@ def main(argv: Sequence[str] | None = None) -> None:
         config,
         args.mass,
         groups=args.groups,
-        interaction=args.interaction,
         selection=args.selection,
         half_width_keV=args.half_width,
+        **signal_kwargs(args),
     )
     logger.info(
         "m = %g keV, window [%g, %g] keV, %s",
@@ -353,7 +339,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         credibility=args.credibility,
         provenance={
             "config": str(args.config),
-            "interaction": args.interaction,
+            **signal_provenance(args),
             "selection": args.selection,
         },
     )

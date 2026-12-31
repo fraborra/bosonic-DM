@@ -89,7 +89,34 @@ or effective sample size fails. Check the summary's diagnostics before using
 `B_hat`.
 
 `bosonic_dm.plotting.background_fit` plots normalized residuals with the
-excluded peak windows, trace plots, and corner plots.
+excluded peak windows, trace plots, and corner plots. The residual plot also
+shows the 95% posterior predictive band of the counts, built from Stan's
+replicated counts `counts_rep`.
+
+Two goodness-of-fit checks use the saved posterior; the rank and trace plots
+check the sampler, these check the model. Both run on the fitted bins only.
+
+- **Posterior predictive check** (`posterior_predictive_checks`,
+  `plot_background_ppc`). The test statistic is the Poisson deviance
+  `D = 2 sum [n ln(n / mu) - (n - mu)]`, computed for each draw on the data and
+  on that draw's `counts_rep`. The **Bayesian p-value** is
+  `P(D(y_rep) >= D(y))`; values near 0 or 1 flag a misfit. It is a global check
+  and tends to be conservative, because the posterior has already seen the data.
+- **LOO-PIT** (`loo_pit_check`, `plot_background_loo_pit`). For each bin, the
+  randomized PIT of the observed count under the leave-one-out predictive
+  distribution, i.e. the posterior mixture of `Poisson(mu_s)` reweighted with
+  that bin's PSIS weights. The Poisson CDF of each draw is used directly, not
+  counts of replicated draws: with 4000 draws a bin with PIT below 1/4000 would
+  get exactly 0, and the uniformity test would then return p ~ 1e-10 even for a
+  correct model. PIT values are uniform for a calibrated model; ArviZ's
+  `uniformity_test` (`pot_c`) gives a **uniformity-test p-value** (frequentist,
+  not a Bayesian p-value). The plot shows the Delta-ECDF with a pointwise 95%
+  band, and the LOO quantile residual `z = Phi^-1(PIT)` against energy, which is
+  standard normal under the model. Local structure, such as an unmodelled line,
+  shows up as adjacent bins with |z| > 3 even when both global p-values look
+  fine: in a toy with an unmodelled 3-bin line both were 0.13, while the line
+  bin had z = 4.6. Pareto k-hat above 0.7 marks bins whose PSIS weights are
+  unreliable.
 
 ### Products
 
@@ -180,6 +207,107 @@ the grid. Counts can be non-integer (Asimov data) and have shape
 limit per dataset, in counts/(kg yr); it matches the Stan limit within its Monte
 Carlo error.
 
+### Signal models: absorption plus Compton-like
+
+An ALP or a dark photon of mass `m` deposits about `m` through absorption (one
+electron, simulated as `axio-electric`) and through the Compton-like process
+`phi + e -> gamma + e` (simulated as `dark-compton`). Both give a peak at `m` in
+the same data, so their expected counts add. The efficiencies differ per group,
+so they are summed per group before the fit, not after it:
+
+    eps_phi,g(m) = eps_abs,g(m) + xi_phi(m) * eps_C,g(m),   xi_phi = R_C,phi / R_abs,phi
+
+`R_abs,phi` and `R_C,phi` are the theory rates per unit coupling, in 1/(kg d).
+With this efficiency the fitted rate `R` is the absorption rate, and the limit
+converts to the coupling as `g_phi,90 = R90 / (365.25 * R_abs,phi(m))`, with
+`g_phi = g_ae^2` (ALP) or `alpha'/alpha` (dark photon).
+
+Choose a model with `--signal-model alp` or `--signal-model dark-photon` in
+`expected_sensitivity.py`, `stan_grid_comparison.py` and
+`signal_fit_one_mass.py`; it excludes `--interaction`. The rates are read from
+`<inputs_root>/theory/<model>_rates.csv` (or `--rate-table`), a CSV with columns
+`mass_keV, rate_abs, rate_compton`; `#` lines are comments. The masses are
+limited to the range common to both efficiency tables and the rate table. The
+output YAML records `signal_model`, `rate_table` and both `efficiency_tables`.
+
+The simulated grid stops at 1020 keV. `analysis.efficiency_extrapolate_to_keV`
+(1022 in `configs/nersc.yaml`) holds every group efficiency, of each channel, at
+its last simulated value and uncertainty up to that mass (at most one grid
+step).
+
+### Rate table and coupling limits
+
+`bosonic_dm.physics.rates` computes both rates per unit `g_phi`. Absorption
+(Pospelov et al., PRD 78, 115012):
+
+    R_abs = K / A * g_ae^2  * (m/keV) * (sigma_pe/b)    (ALP)
+    R_abs = K / A * kappa^2 * (keV/m) * (sigma_pe/b)    (dark photon)
+
+`K` comes from the constants: `1.467e19` and `4.68e23` per kg d for
+`rho_DM = 0.3 GeV/cm^3`, as PandaX-4T and GERDA 2024 (EPJC 84, 940). GERDA 2020
+(PRL 125, 011801) uses the rounded `1.2e19` and `4e23`, so its g limit is ~10%
+(ALP) / ~8% (DP) weaker for the same rate. Defaults: `rho_DM = 0.3 GeV/cm^3`,
+`A = 76`, `sigma_pe` of Ge from NIST XCOM in
+`<inputs_root>/theory/ge_sigma_pe_xcom.csv` (columns `energy_keV, sigma_pe_b`,
+log-log interpolation).
+
+Dark Compton scattering (GERDA, EPJC 84, 940, Eqs. 7-10), with `N_e = 32`:
+
+    R_C = K_C * f(m) * (N_e / A) * g_phi * (keV/m)
+
+    f_ALP(m) = m^2 (m + 2 m_e)^2 / (m + m_e)^4
+    f_DP(m)  = (m + 2 m_e) (m^2 + 2 m_e m + 2 m_e^2) / (m + m_e)^3
+
+`K_C` also comes from the constants: `1.273e24` (ALP) and `7.783e22` (dark
+photon) per kg d; GERDA quotes `1.27e24` and `7.79e22`. `A` and `rho_DM` cancel
+in `xi`, which is 1.5 / 1.1 (ALP / DP) at 150 keV and 14 / 24 at 500 keV.
+
+Tables written before 2026-12-23 have `rate_compton = 0`, i.e. `xi = 0`: write
+them again and rerun any `--signal-model` scan that used them.
+`coupling_limits.py` refuses combined limits whose table has `rate_compton = 0`.
+
+`scripts/coupling_limits.py` converts the output of `expected_sensitivity.py` to
+`g = sqrt(R90 / (365.25 * R_abs(m)))` per quantile (the map is monotonic) and
+draws the Brazil plot of `g_ae` or `kappa`. It takes the model and rate table
+recorded with the limits, or `--model` for absorption-only limits;
+`--write-rate-table` builds the table first.
+
+```bash
+PYTHONPATH=src pixi run python3 scripts/coupling_limits.py \
+    --limits-dir <expected_sensitivity outdir> --model alp --write-rate-table
+```
+
+### Standard expected limits (Stan)
+
+The standard expected limits come from the Stan fits of
+`scripts/stan_grid_comparison.py`; the grid posterior of
+`expected_sensitivity.py`, on the same toys, is the comparison.
+
+- Signal: absorption plus dark Compton in one fit (`--signal-model`). The run
+  stops before the first fit if the rate table has `rate_compton = 0`.
+- Masses: `--masses standard`, 123-1021 keV every 2 keV plus 1022 keV. Masses
+  within the mask half-width of a gamma line masked in the background fit (read
+  from the fit's `summary.yaml`) are not fitted. The test is on the distance
+  from the line, so a mass that only touches a masked bin is kept.
+- `fit_settings.yaml` in the output directory records the sampler settings and
+  the input hashes; a run with others in the same directory is refused.
+- `--compare-only` writes `expected_limits.parquet` (`r90_median`, `r90_q025`,
+  `r90_q16`, `r90_q84`, `r90_q975`, `r90_median_mcse`, `method = "stan"`) and
+  its YAML, or refuses if a mass or a toy is missing.
+- Only toys with `passed` enter the quantiles. The table has the failed fraction
+  per mass, `failed_above_1pct`, and `median_shifted`, true if dropping the
+  failed toys moves the median (Stan limits, or grid limits of the same toys) by
+  more than `r90_median_mcse`.
+
+```bash
+PYTHONPATH=src pixi run python3 scripts/coupling_limits.py \
+    --limits-dir data/v7/sensitivity/stan_alp \
+    --grid-limits-dir data/v7/sensitivity/alp
+```
+
+The plot has the Stan median and bands and the grid median, with grey spans at
+the masked lines, where the curves stop.
+
 ### Checking one mass
 
 `scripts/signal_fit_one_mass.py` runs the chain above at one mass from the
@@ -213,5 +341,5 @@ fits the toy, so a wrong exposure or efficiency cancels. `--unblind` fits the
 observed counts instead of a toy.
 
 The reported limit is conditional on the fixed `B_hat` and the nominal response.
-A mass scan, pseudo-experiments, and the conversion to a coupling are not
-implemented yet.
+The mass scan, pseudo-experiments and the conversion to a coupling are in
+`expected_sensitivity.py` and `coupling_limits.py` (above).

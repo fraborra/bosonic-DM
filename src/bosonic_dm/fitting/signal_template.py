@@ -439,6 +439,137 @@ def group_efficiency(
     return output
 
 
+def combine_group_efficiencies(
+    absorption: GroupEfficiency,
+    compton: GroupEfficiency,
+    xi_masses_keV: Sequence[float] | np.ndarray,
+    xi: Sequence[float] | np.ndarray,
+    *,
+    exposure_rtol: float = 0.01,
+    group: str = "",
+) -> GroupEfficiency:
+    """Sum the absorption and Compton-like efficiencies of one group.
+
+    The result is ``eps_abs + xi * eps_C`` on every simulated mass of either
+    channel inside the range common to both channels and to ``xi``. Both
+    channels and ``xi`` are interpolated linearly. The uncertainties of the
+    two simulations are independent and add in quadrature. The exposure is
+    the absorption one; a larger relative difference than ``exposure_rtol``
+    from the Compton exposure is logged as a warning.
+
+    Parameters
+    ----------
+    absorption, compton
+        Group efficiencies of the two channels.
+    xi_masses_keV, xi
+        Rate ratio ``R_C / R_abs`` on its mass grid.
+    exposure_rtol
+        Tolerance between the exposures of the two channels.
+    group
+        Group name, used in messages only.
+
+    Returns
+    -------
+    GroupEfficiency
+        The combined efficiency.
+
+    Raises
+    ------
+    ValueError
+        If the two channels and ``xi`` share fewer than two masses of range.
+    """
+    xi_masses = np.asarray(xi_masses_keV, dtype=float)
+    xi_values = np.asarray(xi, dtype=float)
+    low = max(absorption.energies_keV[0], compton.energies_keV[0], xi_masses[0])
+    high = min(absorption.energies_keV[-1], compton.energies_keV[-1], xi_masses[-1])
+    grid = np.union1d(absorption.energies_keV, compton.energies_keV)
+    grid = grid[(grid >= low) & (grid <= high)]
+    if len(grid) < 2:
+        msg = (
+            f"Group {group!r}: absorption, Compton and xi share no mass range "
+            f"of at least two simulated masses (common range [{low}, {high}] keV)."
+        )
+        raise ValueError(msg)
+
+    abs_values = np.array([absorption.at(m) for m in grid])
+    compton_values = np.array([compton.at(m) for m in grid])
+    ratio = np.array([interpolate_efficiency(xi_masses, xi_values, m) for m in grid])
+
+    exposure = abs_values[:, 2]
+    differs = np.abs(compton_values[:, 2] - exposure) > exposure_rtol * exposure
+    if np.any(differs):
+        logger.warning(
+            "Group %r: absorption and Compton exposures differ by more than "
+            "%.1f%% at %s keV; using the absorption exposure.",
+            group,
+            100 * exposure_rtol,
+            grid[differs].tolist(),
+        )
+    return GroupEfficiency(
+        energies_keV=grid,
+        efficiency=abs_values[:, 0] + ratio * compton_values[:, 0],
+        efficiency_unc=np.hypot(abs_values[:, 1], ratio * compton_values[:, 1]),
+        exposure_kg_yr=exposure,
+    )
+
+
+def extend_efficiency(
+    efficiency: GroupEfficiency,
+    up_to_keV: float | None,
+    *,
+    group: str = "",
+) -> GroupEfficiency:
+    """Hold the efficiency at its last simulated energy up to ``up_to_keV``.
+
+    Adds one grid point at ``up_to_keV`` with the efficiency, uncertainty and
+    exposure of the last simulated energy, so masses between the two are no
+    longer dropped (e.g. 1021-1022 keV from the 1020 keV simulation).
+
+    Parameters
+    ----------
+    efficiency
+        Group efficiency on the simulated grid.
+    up_to_keV
+        Highest mass to cover; None or a value inside the grid leaves the
+        efficiency unchanged.
+    group
+        Group name, for the log message.
+
+    Raises
+    ------
+    ValueError
+        If the extension is longer than the last grid step, or the grid has
+        fewer than two energies.
+    """
+    energies = efficiency.energies_keV
+    if up_to_keV is None or up_to_keV <= energies[-1]:
+        return efficiency
+    if len(energies) < 2:
+        msg = "Extending an efficiency needs at least two simulated energies."
+        raise ValueError(msg)
+    step = energies[-1] - energies[-2]
+    distance = up_to_keV - energies[-1]
+    if distance > step:
+        msg = (
+            f"Extending the efficiency from {energies[-1]} to {up_to_keV} keV "
+            f"is longer than the last grid step ({step} keV)."
+        )
+        raise ValueError(msg)
+    logger.info(
+        "Group %r: efficiency held at its %g keV value up to %g keV (%.4g).",
+        group,
+        energies[-1],
+        up_to_keV,
+        efficiency.efficiency[-1],
+    )
+    return GroupEfficiency(
+        np.append(energies, up_to_keV),
+        np.append(efficiency.efficiency, efficiency.efficiency[-1]),
+        np.append(efficiency.efficiency_unc, efficiency.efficiency_unc[-1]),
+        np.append(efficiency.exposure_kg_yr, efficiency.exposure_kg_yr[-1]),
+    )
+
+
 def interpolate_efficiency(
     energies_keV: Sequence[float] | np.ndarray,
     values: Sequence[float] | np.ndarray,

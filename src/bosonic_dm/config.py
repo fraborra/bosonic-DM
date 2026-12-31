@@ -241,9 +241,22 @@ class AnalysisConfig:
     efficiency_run_substitutes: Mapping[tuple[str, str], tuple[str, str]] = field(
         default_factory=dict
     )
+    # Highest mass at which the group efficiencies are held at the value of
+    # the last simulated energy (e.g. 1022 from 1020 keV); None: no extension.
+    efficiency_extrapolate_to_keV: float | None = None
 
 
 _PERIOD_RUN = re.compile(r"(p\d+)-(r\d+)")
+
+
+def _optional_float(value: object, name: str) -> float | None:
+    """Return ``value`` as a positive float, or None if it is None."""
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int | float) or value <= 0:
+        msg = f"{name} must be a positive number or null, got {value!r}."
+        raise ValueError(msg)
+    return float(value)
 
 
 def _period_run(text: object) -> tuple[str, str]:
@@ -519,5 +532,9 @@ def load_analysis_config(path: str | Path) -> AnalysisConfig:
         detector_groups=bg_det_groups,
         efficiency_run_substitutes=parse_run_substitutes(
             raw_analysis.get("efficiency_run_substitutes")
+        ),
+        efficiency_extrapolate_to_keV=_optional_float(
+            raw_analysis.get("efficiency_extrapolate_to_keV"),
+            "analysis.efficiency_extrapolate_to_keV",
         ),
     )
