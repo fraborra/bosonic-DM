@@ -22,6 +22,7 @@ from bosonic_dm.fitting.signal_models import (
     load_rate_table,
 )
 from bosonic_dm.fitting.stan_utils import sha256_file
+from bosonic_dm.fitting.systematics import CutAcceptance, load_signal_systematics
 from bosonic_dm.physics.rates import (
     GERDA_COMPTON_PREFACTORS,
     GERDA_PREFACTORS,
@@ -410,3 +411,77 @@ def test_script_rejects_mismatched_grid_and_method(tmp_path: Path) -> None:
     write_yaml(record, stan / "expected_limits.yaml")
     with pytest.raises(SystemExit, match="its YAML says"):
         script.main(["--limits-dir", str(stan)])
+
+
+# --- cut acceptance ---------------------------------------------------------
+
+
+def _values_file(path: Path, scale_sd: float = 0.3) -> Path:
+    write_yaml(
+        {
+            "schema_version": 1,
+            "efficiency_relative_sd": {"active_volume": 0.04},
+            "energy_scale_sd_keV": scale_sd,
+            "fwhm_sd_keV": 0.1,
+            "cut_acceptance": {
+                "lar_veto": 0.9,
+                "quality_cuts": {"energy_keV": [100, 300], "acceptance": [0.8, 1.0]},
+            },
+        },
+        path,
+    )
+    return path
+
+
+def test_cut_acceptance_corrects_the_couplings_only() -> None:
+    plain = coupling_summary(_summary(), _table())
+    assert "cut_acceptance" not in plain.columns
+    cut = coupling_summary(_summary(), _table(), CutAcceptance(0.9, 0.95))
+    np.testing.assert_allclose(cut["cut_acceptance"], 0.855)
+    for name in ("median", "q025", "median_mcse"):
+        assert cut[f"r90_{name}"].equals(plain[f"r90_{name}"])
+        np.testing.assert_allclose(
+            cut[f"g90_{name}"], plain[f"g90_{name}"] / np.sqrt(0.855)
+        )
+
+
+def test_script_applies_the_cut_acceptance_once(tmp_path: Path) -> None:
+    stan, grid, _ = _stan_and_grid_dirs(tmp_path, "alp")
+    values = _values_file(tmp_path / "values.yaml")
+    dirs = ["--limits-dir", str(stan), "--grid-limits-dir", str(grid)]
+    script.main(dirs)
+    plain = pl.read_parquet(stan / "coupling_limits_alp.parquet")
+    assert read_yaml(stan / "coupling_limits_alp.yaml")["cut_acceptance"] is None
+    # Converting again starts from the rate limits: the factor enters once.
+    for _ in range(2):
+        script.main([*dirs, "--cut-acceptance", str(values)])
+    cut = pl.read_parquet(stan / "coupling_limits_alp.parquet")
+    np.testing.assert_allclose(cut["cut_acceptance"], [0.72, 0.81, 0.9])
+    np.testing.assert_allclose(
+        cut["g90_median"],
+        plain["g90_median"] / np.sqrt(cut["cut_acceptance"].to_numpy()),
+    )
+    assert read_yaml(stan / "coupling_limits_alp.yaml")["cut_acceptance"] == {
+        "lar_veto": 0.9,
+        "quality_cuts": {"energy_keV": [100.0, 300.0], "acceptance": [0.8, 1.0]},
+    }
+
+    record = read_yaml(stan / "expected_limits.yaml")
+    write_yaml({**record, "cut_acceptance": {}}, stan / "expected_limits.yaml")
+    with pytest.raises(SystemExit, match="already contain"):
+        script.main([*dirs, "--cut-acceptance", str(values)])
+
+
+def test_script_checks_the_systematics(tmp_path: Path) -> None:
+    stan, grid, _ = _stan_and_grid_dirs(tmp_path, "alp")
+    values = _values_file(tmp_path / "values.yaml")
+    record = read_yaml(stan / "expected_limits.yaml")
+    systematics = load_signal_systematics(values).record()
+    write_yaml({**record, "systematics": systematics}, stan / "expected_limits.yaml")
+    # Marginalised Stan limits are not compared with nominal grid ones.
+    with pytest.raises(SystemExit, match="systematics"):
+        script.main(["--limits-dir", str(stan), "--grid-limits-dir", str(grid)])
+    script.main(["--limits-dir", str(stan), "--cut-acceptance", str(values)])
+    other = _values_file(tmp_path / "other.yaml", scale_sd=0.5)
+    with pytest.raises(SystemExit, match="other uncertainties"):
+        script.main(["--limits-dir", str(stan), "--cut-acceptance", str(other)])

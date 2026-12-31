@@ -20,6 +20,8 @@ from signal_pipeline_outputs import (
 )
 
 from bosonic_dm.config import load_analysis_config
+from bosonic_dm.fitting.signal_fit import SIGNAL_SYSTEMATICS_STAN_FILE
+from bosonic_dm.fitting.stan_utils import sha256_file
 from bosonic_dm.pipeline.background import background_fit_dir
 from bosonic_dm.pipeline.sensitivity import (
     MaskedLines,
@@ -454,3 +456,63 @@ def test_zero_compton_rate_stops_before_the_fits(
     _no_fits(monkeypatch)
     with pytest.raises(SystemExit, match="rate_compton is zero"):
         _run(config_path, tmp_path / "out", signal_model, "--signal-model", "alp")
+
+
+def _systematics_file(path: Path, quality_cuts: float | None) -> Path:
+    write_yaml(
+        {
+            "schema_version": 1,
+            "efficiency_relative_sd": {"volume": 0.04, "quality_cuts": quality_cuts},
+            "energy_scale_sd_keV": 0.3,
+            "fwhm_sd_keV": 0.1,
+        },
+        path,
+    )
+    return path
+
+
+def test_marginalised_scan_and_its_standard_limits(
+    config_path: Path, tmp_path: Path, systematics_model: Any
+) -> None:
+    _write_rates(config_path, 2e19)
+    outdir = tmp_path / "syst"
+    missing = _systematics_file(tmp_path / "missing.yaml", None)
+    extra = ("--signal-model", "alp", "--systematics", str(missing))
+    _run(config_path, outdir, systematics_model, *extra)
+    settings = read_yaml(outdir / "fit_settings.yaml")
+    assert settings["systematics"]["energy_scale_sd_keV"] == 0.3
+    assert settings["sha256"]["stan_model"] == sha256_file(SIGNAL_SYSTEMATICS_STAN_FILE)
+    # The grid column of the per-toy table is marginalised too.
+    per_toy = pl.read_parquet(outdir / "stan_per_toy.parquet")
+    pull = (per_toy["r90_stan"] - per_toy["r90"]) / per_toy["r90_stan_mcse"]
+    assert pull.abs().max() < 5
+    with pytest.raises(SystemExit, match=r"no value for .*quality_cuts"):
+        _run(config_path, outdir, systematics_model, *extra, "--compare-only")
+
+    complete = _systematics_file(tmp_path / "complete.yaml", 0.01)
+    extra = ("--signal-model", "alp", "--systematics", str(complete))
+    with pytest.raises(SystemExit, match="systematics"):
+        _run(config_path, outdir, systematics_model, *extra)
+    outdir = tmp_path / "complete"
+    _run(config_path, outdir, systematics_model, *extra)
+    _run(config_path, outdir, systematics_model, *extra, "--compare-only")
+    record = read_yaml(outdir / "expected_limits.yaml")
+    assert record["systematics"]["efficiency_relative_sd"]["quality_cuts"] == 0.01
+    assert "marginalised" in record["interpretation"]
+
+
+def test_nominal_fits_refuse_the_systematics(
+    config_path: Path,
+    tmp_path: Path,
+    signal_model: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    outdir = tmp_path / "out"
+    _run(config_path, outdir, signal_model)
+    # Settings of nominal fits have no new key: older directories stay valid.
+    assert "systematics" not in read_yaml(outdir / "fit_settings.yaml")
+    _no_fits(monkeypatch)
+    _run(config_path, outdir, signal_model)
+    values = _systematics_file(tmp_path / "values.yaml", 0.01)
+    with pytest.raises(SystemExit, match=r"sha256.*systematics"):
+        _run(config_path, outdir, signal_model, "--systematics", str(values))

@@ -20,6 +20,14 @@
 #     --masses standard --n-toys 1000 --adapt-delta 0.99 \
 #     --outdir data/v7/sensitivity/stan_alp
 #
+# With the signal systematics (stan/signal_systematics.stan; compile it first, as
+# above, with SIGNAL_SYSTEMATICS_STAN_FILE), in its own directory:
+#   sbatch --array=0-39 --time=12:00:00 scripts/submit_stan_comparison.sh \
+#     --config configs/nersc_scratch.yaml --signal-model alp \
+#     --systematics configs/signal_systematics.yaml \
+#     --masses standard --n-toys 1000 \
+#     --outdir data/v7/sensitivity/stan_alp_syst
+#
 # Do not update the code while tasks are queued or running.
 #
 # Every Stan fit writes and deletes CmdStan CSVs under paths.temporary_root of

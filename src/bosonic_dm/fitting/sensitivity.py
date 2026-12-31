@@ -13,8 +13,10 @@ limit on the rate is computed with the grid posterior
 (``rate_upper_limits``). Neighbouring masses share the same spectra, so they
 fluctuate together as in real data (scheme A in ``OPEN_TODOS.md``).
 
-The limits are conditional on the fixed background ``B_hat`` and the nominal
-signal response; neither uncertainty is propagated.
+The limits are conditional on the fixed background ``B_hat``. The signal
+response is nominal, or marginalised when ``systematics`` is given
+(``bosonic_dm.fitting.systematics``). The toys are the same in both cases: they
+contain no signal, so they do not depend on its response.
 """
 
 from __future__ import annotations
@@ -32,8 +34,12 @@ import polars as pl
 
 from bosonic_dm.fitting.signal_fit import (
     CONDITIONAL_LABEL,
+    MARGINAL_LABEL,
+    NUISANCE_PARAMETERS,
     STAN_GRID_AGREEMENT_MCSE,
     build_signal_stan_data,
+    build_systematics_stan_data,
+    marginal_rate_quantiles,
     rate_posterior_quantiles,
     run_signal_fit,
     suggest_rate_upper,
@@ -45,6 +51,7 @@ from bosonic_dm.fitting.signal_template import (
     SignalWindow,
     build_signal_window,
 )
+from bosonic_dm.fitting.systematics import SignalSystematics
 
 if TYPE_CHECKING:
     import cmdstanpy
@@ -265,6 +272,7 @@ def expected_limits(
     n_bootstrap: int = 1000,
     toys: np.ndarray | None = None,
     log_every: int = 50,
+    systematics: SignalSystematics | None = None,
     **grid_options: Any,
 ) -> ExpectedLimits:
     """Distribution of the credible upper limit under the background-only model.
@@ -290,8 +298,12 @@ def expected_limits(
         background bin edges, e.g. with an injected signal.
     log_every
         Log progress every this many masses.
+    systematics
+        Uncertainties of the signal response to marginalise; ``None`` keeps
+        the nominal response.
     **grid_options
-        Passed to ``rate_posterior_quantiles``.
+        Passed to ``rate_posterior_quantiles``, or to
+        ``marginal_rate_quantiles`` with ``systematics``.
 
     Returns
     -------
@@ -342,14 +354,24 @@ def expected_limits(
         b_hat = window.stacked("b_hat")
         template = window.stacked("signal_template")
         use_bin = window.stacked("use_bin")
-        limits = rate_posterior_quantiles(
-            toys[:, :, bins], b_hat, template, use_bin, (credibility,), **grid_options
-        )[:, 0]
-        asimov = float(
-            rate_posterior_quantiles(
-                b_hat, b_hat, template, use_bin, (credibility,), **grid_options
-            )[0, 0]
-        )
+
+        def upper_limits(
+            counts: np.ndarray,
+            window: SignalWindow = window,
+            fixed: tuple[np.ndarray, ...] = (b_hat, template, use_bin),
+        ) -> np.ndarray:
+            if systematics is None:
+                quantiles = rate_posterior_quantiles(
+                    counts, *fixed, (credibility,), **grid_options
+                )
+            else:
+                quantiles = marginal_rate_quantiles(
+                    counts, window, systematics, (credibility,), **grid_options
+                )
+            return quantiles[:, 0]
+
+        limits = upper_limits(toys[:, :, bins])
+        asimov = float(upper_limits(b_hat)[0])
         rng = np.random.default_rng(
             np.random.SeedSequence(
                 [base_seed, round(float(mass) * 1000), _BOOTSTRAP_STREAM]
@@ -374,7 +396,10 @@ def expected_limits(
             )
 
     settings = {
-        "interpretation": CONDITIONAL_LABEL,
+        "interpretation": (
+            CONDITIONAL_LABEL if systematics is None else MARGINAL_LABEL
+        ),
+        "systematics": None if systematics is None else systematics.record(),
         "rate_units": "counts / (kg yr)",
         "credibility": float(credibility),
         "toy_scheme": TOY_SCHEME,
@@ -415,6 +440,7 @@ def stan_limits(
     iter_sampling: int = 2000,
     adapt_delta: float = 0.9,
     temporary_root: str | Path | None = None,
+    systematics: SignalSystematics | None = None,
 ) -> pl.DataFrame:
     """Stan credible upper limits of background-only toys in one window.
 
@@ -427,7 +453,8 @@ def stan_limits(
     toy_index
         Index of each toy, used for the sampler seed and the output table.
     model
-        Compiled signal model.
+        Compiled signal model: ``signal.stan``, or ``signal_systematics.stan``
+        with ``systematics``.
     base_seed
         Base seed; the Stan seed of each (mass, toy) is derived from it.
     credibility
@@ -436,6 +463,9 @@ def stan_limits(
         Sampler settings.
     temporary_root
         Directory for the temporary CmdStan output (default: system temp).
+    systematics
+        Uncertainties of the signal response to marginalise; ``None`` keeps
+        the nominal response.
 
     Returns
     -------
@@ -470,7 +500,12 @@ def stan_limits(
         }
         try:
             toy_window = window.with_counts(counts)
-            data = build_signal_stan_data(toy_window, suggest_rate_upper(toy_window))
+            rate_upper = suggest_rate_upper(toy_window)
+            data = (
+                build_signal_stan_data(toy_window, rate_upper)
+                if systematics is None
+                else build_systematics_stan_data(toy_window, rate_upper, systematics)
+            )
             with tempfile.TemporaryDirectory(dir=temporary_root) as tmp:
                 fit = run_signal_fit(
                     model,
@@ -482,7 +517,12 @@ def stan_limits(
                     adapt_delta=adapt_delta,
                     output_dir=tmp,
                 )
-                summary = summarize_signal_fit(fit, data, credibility=credibility)
+                summary = summarize_signal_fit(
+                    fit,
+                    data,
+                    credibility=credibility,
+                    nuisance=() if systematics is None else NUISANCE_PARAMETERS,
+                )
             row.update(
                 r90_stan=float(summary.upper_limit),
                 r90_stan_mcse=float(summary.rate["upper_limit_mcse"]),

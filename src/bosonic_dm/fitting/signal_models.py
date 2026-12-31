@@ -36,6 +36,7 @@ from bosonic_dm.fitting.signal_template import interpolate_efficiency
 
 if TYPE_CHECKING:
     from bosonic_dm.config import AnalysisConfig
+    from bosonic_dm.fitting.systematics import CutAcceptance
 
 
 @dataclass(frozen=True)
@@ -200,15 +201,25 @@ def coupling_from_rate(
     return np.sqrt(g_phi)
 
 
-def coupling_summary(summary: pl.DataFrame, table: RateTable) -> pl.DataFrame:
+def coupling_summary(
+    summary: pl.DataFrame,
+    table: RateTable,
+    cut_acceptance: CutAcceptance | None = None,
+) -> pl.DataFrame:
     """Add a ``g90_*`` coupling column for every ``r90_*`` column of ``summary``.
 
     ``summary`` is ``ExpectedLimits.summary`` (rates in counts/(kg yr)). An
     ``r90_<x>_mcse`` column is propagated linearly from ``r90_<x>``:
     ``sigma_g = g * sigma_R / (2 R)``. Masses outside ``table`` raise
     ``ValueError``.
+
+    The ``r90_*`` columns are those of the fit. With ``cut_acceptance``, the
+    couplings come from ``r90 / acceptance(m)``, because the simulated
+    efficiencies of the fit do not contain those cuts, and the factor is stored
+    in the column ``cut_acceptance``.
     """
     mass = summary["mass_keV"].to_numpy()
+    factor = np.ones(mass.shape) if cut_acceptance is None else cut_acceptance.at(mass)
     prefix = f"{RATE_LIMIT_PREFIX}_"
     names = [
         name
@@ -216,7 +227,7 @@ def coupling_summary(summary: pl.DataFrame, table: RateTable) -> pl.DataFrame:
         if name.startswith(prefix) and summary[name].dtype.is_numeric()
     ]
     limits = {
-        name: coupling_from_rate(summary[name].to_numpy(), mass, table)
+        name: coupling_from_rate(summary[name].to_numpy() / factor, mass, table)
         for name in names
         if not name.endswith("_mcse")
     }
@@ -227,6 +238,8 @@ def coupling_summary(summary: pl.DataFrame, table: RateTable) -> pl.DataFrame:
             rate = summary[center].to_numpy()
             with np.errstate(divide="ignore", invalid="ignore"):
                 columns[name] = limits[center] * summary[name].to_numpy() / (2 * rate)
+    if cut_acceptance is not None:
+        summary = summary.with_columns(pl.Series("cut_acceptance", factor))
     return summary.with_columns(
         pl.Series(COUPLING_LIMIT_PREFIX + name.removeprefix(RATE_LIMIT_PREFIX), values)
         for name, values in columns.items()

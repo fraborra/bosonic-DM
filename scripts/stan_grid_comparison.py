@@ -38,6 +38,17 @@ half-width of a gamma line masked in the background fit are never fitted. With
         --config configs/nersc.yaml --signal-model alp \
         --masses standard --n-toys 1000 --outdir data/v7/sensitivity/stan_alp
 
+``--systematics configs/signal_systematics.yaml`` fits
+``stan/signal_systematics.stan`` instead of ``stan/signal.stan``: the signal
+efficiency, energy scale and resolution are marginalised, in Stan and in the
+grid. It needs its own ``--outdir``. The standard limits are refused while a
+source in that file has no value::
+
+    sbatch --array=0-39 --time=12:00:00 scripts/submit_stan_comparison.sh \
+        --config configs/nersc_scratch.yaml --signal-model alp \
+        --systematics configs/signal_systematics.yaml \
+        --masses standard --n-toys 1000 --outdir data/v7/sensitivity/stan_alp_syst
+
 ``fit_settings.yaml`` records the settings and input hashes of the fits; a
 later run with other settings in the same ``--outdir`` is refused.
 
@@ -76,18 +87,26 @@ from bosonic_dm.fitting.sensitivity import (
     stan_limits,
     window_slice,
 )
-from bosonic_dm.fitting.signal_fit import CONDITIONAL_LABEL, SIGNAL_STAN_FILE
+from bosonic_dm.fitting.signal_fit import (
+    CONDITIONAL_LABEL,
+    MARGINAL_LABEL,
+    SIGNAL_STAN_FILE,
+    SIGNAL_SYSTEMATICS_STAN_FILE,
+)
 from bosonic_dm.fitting.signal_models import require_compton_rate
 from bosonic_dm.fitting.signal_template import build_signal_window
 from bosonic_dm.fitting.stan_utils import sha256_file
+from bosonic_dm.fitting.systematics import SignalSystematics
 from bosonic_dm.pipeline.sensitivity import (
     MaskedLines,
     SignalInputs,
     add_signal_arguments,
+    add_systematics_argument,
     check_signal_arguments,
     exclude_masked_masses,
     load_masked_lines,
     load_signal_inputs,
+    load_systematics_argument,
     parse_masses,
     signal_kwargs,
     usable_masses,
@@ -236,6 +255,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--half-width", type=float, default=12.5)
     parser.add_argument("--exposure-key", default="expo")
     add_signal_arguments(parser)
+    add_systematics_argument(parser)
     parser.add_argument("--selection", default="all", help="Efficiency selection.")
     parser.add_argument(
         "--groups", nargs="+", default=None, help="Groups to use (default: all)."
@@ -336,11 +356,26 @@ def _check_against_grid(
             raise SystemExit(msg)
 
 
-def fit_settings(args: argparse.Namespace, inputs: SignalInputs) -> dict[str, object]:
-    """Settings and input hashes that every fit of one ``--outdir`` must share."""
+def stan_file(systematics: SignalSystematics | None) -> Path:
+    """Stan model of the nominal or of the marginalised fit."""
+    return SIGNAL_STAN_FILE if systematics is None else SIGNAL_SYSTEMATICS_STAN_FILE
+
+
+def fit_settings(
+    args: argparse.Namespace,
+    inputs: SignalInputs,
+    systematics: SignalSystematics | None = None,
+) -> dict[str, object]:
+    """Settings and input hashes that every fit of one ``--outdir`` must share.
+
+    ``systematics`` is recorded only when it is used, so the settings of nominal
+    fits stay the same as before the option existed.
+    """
     config = load_analysis_config(args.config)
     eres_path = config.paths.inputs_root / "dictionaries" / "eres_dict.yaml"
+    marginal = {} if systematics is None else {"systematics": systematics.record()}
     return {
+        **marginal,
         "signal_model": inputs.signal_model,
         "interaction": inputs.provenance["interaction"],
         "selection": args.selection,
@@ -355,7 +390,7 @@ def fit_settings(args: argparse.Namespace, inputs: SignalInputs) -> dict[str, ob
             "adapt_delta": args.adapt_delta,
         },
         "sha256": {
-            "stan_model": sha256_file(SIGNAL_STAN_FILE),
+            "stan_model": sha256_file(stan_file(systematics)),
             "rate_table": (
                 None if inputs.rate_table is None else sha256_file(inputs.rate_table)
             ),
@@ -415,6 +450,7 @@ def fit_stage(
     inputs: SignalInputs,
     masses: np.ndarray,
     model: cmdstanpy.CmdStanModel,
+    systematics: SignalSystematics | None = None,
 ) -> None:
     """Fit this job's masses with Stan; one parquet per mass and block of toys."""
     job_masses = split_masses(masses, args.n_jobs, args.job_index)
@@ -456,6 +492,7 @@ def fit_stage(
         credibility=args.credibility,
         n_bootstrap=0,
         toys=toys,
+        systematics=systematics,
         **window_options,
     )
     if args.grid_per_toy is not None:
@@ -485,6 +522,7 @@ def fit_stage(
             iter_sampling=args.iter_sampling,
             adapt_delta=args.adapt_delta,
             temporary_root=temporary_root,
+            systematics=systematics,
         )
         grid_mass = grid.per_toy.filter(
             (pl.col("mass_keV") - mass).abs() < 1e-6
@@ -622,18 +660,26 @@ def write_standard_limits(
     lines: MaskedLines,
     settings: Mapping[str, object],
     per_toy: pl.DataFrame | None,
+    systematics: SignalSystematics | None = None,
 ) -> None:
     """Write the standard expected-limit table from the saved Stan fits.
 
     Raises
     ------
     SystemExit
-        If the fits are absorption only, or a mass or a toy is missing.
+        If the fits are absorption only, a systematic has no value, or a mass
+        or a toy is missing.
     """
     if inputs.signal_model is None:
         msg = (
             "No standard limits: they need --signal-model (absorption plus dark "
             "Compton); these fits use one interaction only."
+        )
+        raise SystemExit(msg)
+    if systematics is not None and systematics.missing:
+        msg = (
+            f"No standard limits: {args.systematics} has no value for "
+            f"{systematics.missing}."
         )
         raise SystemExit(msg)
     if per_toy is None:
@@ -654,7 +700,10 @@ def write_standard_limits(
     write_yaml(
         {
             "method": "stan",
-            "interpretation": CONDITIONAL_LABEL,
+            "interpretation": (
+                CONDITIONAL_LABEL if systematics is None else MARGINAL_LABEL
+            ),
+            "systematics": None if systematics is None else systematics.record(),
             "rate_units": "counts / (kg yr)",
             "channels_in_fit": "absorption + Compton-like",
             "credibility": args.credibility,
@@ -709,6 +758,10 @@ def main(argv: Sequence[str] | None = None) -> None:
     args.outdir.mkdir(parents=True, exist_ok=True)
 
     config = load_analysis_config(args.config)
+    try:
+        systematics = load_systematics_argument(args.systematics)
+    except ValueError as err:
+        raise SystemExit(str(err)) from err
     inputs = load_signal_inputs(
         config,
         groups=args.groups,
@@ -731,7 +784,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         msg = "No mass left to analyse."
         raise SystemExit(msg)
 
-    settings = fit_settings(args, inputs)
+    settings = fit_settings(args, inputs, systematics)
     settings_known = check_fit_settings(args, settings)
     if not args.compare_only:
         from cmdstanpy import CmdStanModel  # noqa: PLC0415
@@ -739,15 +792,17 @@ def main(argv: Sequence[str] | None = None) -> None:
         model = (
             CmdStanModel(exe_file=str(args.stan_exe))
             if args.stan_exe is not None
-            else CmdStanModel(stan_file=str(SIGNAL_STAN_FILE))
+            else CmdStanModel(stan_file=str(stan_file(systematics)))
         )
-        fit_stage(args, inputs, masses, model)
+        fit_stage(args, inputs, masses, model, systematics)
     per_toy = compare_stage(args, inputs, masses, lines)
     if args.compare_only:
         if per_toy is not None and not settings_known:
             msg = "No standard limits: the settings of the fits are not recorded."
             raise SystemExit(msg)
-        write_standard_limits(args, inputs, masses, lines, settings, per_toy)
+        write_standard_limits(
+            args, inputs, masses, lines, settings, per_toy, systematics
+        )
 
 
 if __name__ == "__main__":

@@ -6,9 +6,10 @@ They are not exposed as `bosonic-dm` subcommands. Run them from scripts or
 notebooks, for example `notebooks/bkg-stan-fit.ipynb`.
 
 > **Status:** the background fit is being validated. The signal fit is a first
-> stage: it fixes the background and the signal response at nominal values, so
-> its limit does not include background or response uncertainties. Neither fit
-> is ready for a published result.
+> stage: it fixes the background, so its limit does not include the background
+> uncertainty. The uncertainties of the signal response enter only with
+> [`--systematics`](#signal-systematics). Neither fit is ready for a published
+> result.
 
 The Stan models are in `stan/`. [`stan/README.md`](../stan/README.md) gives the
 background likelihood, its parameters, and a step-by-step example with chain
@@ -207,6 +208,43 @@ the grid. Counts can be non-integer (Asimov data) and have shape
 limit per dataset, in counts/(kg yr); it matches the Stan limit within its Monte
 Carlo error.
 
+### Signal systematics
+
+`signal.stan` keeps the signal response at its nominal values.
+`stan/signal_systematics.stan` marginalises three parameters common to all
+groups:
+
+```text
+counts[g, i] ~ Poisson(B_hat[g, i] + R * e * S[g, i](m; delta, w))
+
+e     ~ Normal(1, sigma_eff), e > 0    efficiency
+delta ~ Normal(0, 0.3 keV)             peak position, m + delta
+w     ~ Normal(0, 0.1 keV)             FWHM_g + w
+```
+
+`sigma_eff` is the quadrature sum of the sources under `efficiency_relative_sd`
+in `configs/signal_systematics.yaml`, which also holds the other two values. The
+prior on `R` stays uniform.
+
+- `bosonic_dm.fitting.systematics` reads the file (`load_signal_systematics`).
+- `build_systematics_stan_data` prepares the Stan data. Pass
+  `nuisance=NUISANCE_PARAMETERS` to `summarize_signal_fit`, so the convergence
+  checks cover all four parameters.
+- `marginal_rate_quantiles` computes the same posterior on a grid: Gauss-Hermite
+  nodes for `delta` and `w`, and an average over `e` (with a flat prior on `R`,
+  `R * e` and `e` are independent in the posterior).
+
+`--systematics configs/signal_systematics.yaml` turns this on in
+`stan_grid_comparison.py` (Stan and its grid check) and in
+`expected_sensitivity.py` (grid). The toys do not change. The uncertainties are
+written to `fit_settings.yaml` and `expected_limits.yaml`, so marginalised and
+nominal fits cannot share an output directory. `--only-systematic <name>` of
+`expected_sensitivity.py` keeps one source, to see its effect alone.
+
+The median limit over the toys and the Asimov limit can move in opposite
+directions: a free peak position lets the fit follow the fluctuations of a toy,
+which an Asimov dataset does not have. Quote the median.
+
 ### Signal models: absorption plus Compton-like
 
 An ALP or a dark photon of mass `m` deposits about `m` through absorption (one
@@ -276,6 +314,20 @@ recorded with the limits, or `--model` for absorption-only limits;
 PYTHONPATH=src pixi run python3 scripts/coupling_limits.py \
     --limits-dir <expected_sensitivity outdir> --model alp --write-rate-table
 ```
+
+#### Cut acceptance
+
+The simulated efficiencies contain neither the quality cuts nor the loss from
+accidental light in the LAr. `--cut-acceptance configs/signal_systematics.yaml`
+corrects the couplings for both:
+
+    g = sqrt(R90 / (eps_cut(m) * 365.25 * R_abs(m))),   eps_cut = eps_QC(m) * eps_LAr
+
+This is the only place where the factor enters. The `r90_*` columns stay those
+of the fit; the factor is in the column `cut_acceptance` and in the YAML record.
+Without the option the script warns that the couplings are not corrected. It
+refuses a file without a quality-cut acceptance, or with other uncertainties
+than those of the fit.
 
 ### Standard expected limits (Stan)
 

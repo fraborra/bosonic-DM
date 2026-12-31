@@ -620,6 +620,42 @@ def gaussian_bin_probabilities(
     return np.where(lower >= 0, ndtr(-lower) - ndtr(-upper), ndtr(upper) - ndtr(lower))
 
 
+def varied_signal_template(
+    window: SignalWindow, shift_keV: float = 0.0, fwhm_shift_keV: float = 0.0
+) -> np.ndarray:
+    """Template with every peak displaced and widened by the same amount.
+
+    Exposure and efficiency stay those of the nominal template, which is the
+    result without shifts.
+
+    Parameters
+    ----------
+    window
+        Signal window at one mass.
+    shift_keV
+        Shift of the peak, common to all groups.
+    fwhm_shift_keV
+        Change of the group FWHM, common to all groups.
+
+    Returns
+    -------
+    np.ndarray
+        Signal exposure per bin in kg yr, shape ``(groups, bins)``.
+    """
+    return np.vstack(
+        [
+            group.exposure_kg_yr
+            * group.efficiency
+            * gaussian_bin_probabilities(
+                window.bin_edges,
+                group.centroid_keV + shift_keV,
+                (group.fwhm_keV + fwhm_shift_keV) * FWHM_TO_SIGMA,
+            )
+            for group in window.groups.values()
+        ]
+    )
+
+
 def load_background_prediction(
     directory: str | Path, group: str | None = None
 ) -> BackgroundPrediction:
